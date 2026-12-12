@@ -15,6 +15,8 @@ export function AddTemplate(arg1:string,arg2:string):Promise<core.TemplateDTO>;
 
 export function ChangePassword(arg1:string,arg2:string):Promise<void>;
 
+export function ClearLogs(arg1:string):Promise<void>;
+
 export function CreateVault(arg1:string):Promise<void>;
 
 export function DeleteAccount(arg1:string):Promise<void>;

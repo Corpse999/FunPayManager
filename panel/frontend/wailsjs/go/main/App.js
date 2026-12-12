@@ -22,6 +22,10 @@ export function ChangePassword(arg1, arg2) {
   return window['go']['main']['App']['ChangePassword'](arg1, arg2);
 }
 
+export function ClearLogs(arg1) {
+  return window['go']['main']['App']['ClearLogs'](arg1);
+}
+
 export function CreateVault(arg1) {
   return window['go']['main']['App']['CreateVault'](arg1);
 }

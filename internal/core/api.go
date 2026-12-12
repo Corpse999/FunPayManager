@@ -794,6 +794,19 @@ func (c *Core) PluginTabAction(pluginID, tabID, actionID string, values map[stri
 
 // ---- журнал ----
 
+// ClearLogs очищает журнал ноды.
+func (c *Core) ClearLogs() error {
+	s, err := c.need()
+	if err != nil {
+		return err
+	}
+	if err := s.st.ClearLogs(); err != nil {
+		return c.wrap(err)
+	}
+	c.logf(s, "", "warn", "core", "журнал очищен")
+	return nil
+}
+
 func (c *Core) RecentLogs(limit int) ([]LogDTO, error) {
 	s, err := c.need()
 	if err != nil {

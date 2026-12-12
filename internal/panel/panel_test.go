@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1026,5 +1027,31 @@ func TestComposeNodeImage(t *testing.T) {
 	sec := secretFor(ServerInfo{Address: "192.0.2.1:7443"}, serverRecord{Address: "192.0.2.1:7443"})
 	if sec.Image != NodeImage || !sec.ImageFromRegistry {
 		t.Fatalf("secret: image=%q registry=%v", sec.Image, sec.ImageFromRegistry)
+	}
+}
+
+func TestClearLogs(t *testing.T) {
+	e := newEnv(t)
+	n1 := e.addNode("A")
+	n2 := e.addNode("B")
+	e.waitOnline(n1)
+	e.waitOnline(n2)
+	var cleared atomic.Int32
+	n1.handle(nodeapi.MLogsClear, func(json.RawMessage) (any, string) { cleared.Add(1); return nil, "" })
+
+	if err := e.p.ClearLogs(bg, n1.id); err != nil || cleared.Load() != 1 {
+		t.Fatalf("один сервер: cleared=%d err=%v", cleared.Load(), err)
+	}
+	// B — старая нода без метода: A очищается, ошибка называет B и просит обновить ноду.
+	err := e.p.ClearLogs(bg, "")
+	if cleared.Load() != 2 {
+		t.Fatalf("A не очищен: %d", cleared.Load())
+	}
+	if err == nil || !strings.Contains(err.Error(), "«B» не поддерживает очистку журнала") || strings.Contains(err.Error(), "«A»") {
+		t.Fatalf("ошибка: %v", err)
+	}
+	n2.handle(nodeapi.MLogsClear, func(json.RawMessage) (any, string) { return nil, "диск заполнен" })
+	if err := e.p.ClearLogs(bg, n2.id); err == nil || err.Error() != "Сервер «B»: диск заполнен" {
+		t.Fatalf("ошибка ноды: %v", err)
 	}
 }

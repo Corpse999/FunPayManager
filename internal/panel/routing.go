@@ -3,7 +3,9 @@ package panel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"funpay-manager/internal/accounts"
@@ -457,6 +459,37 @@ func (p *Panel) PluginTabAction(ctx context.Context, serverID, pluginID, tabID, 
 // ---- журнал ----
 
 const maxLogs = 1000
+
+// ClearLogs очищает журнал сервера serverID, а при пустом serverID — журналы всех онлайн-серверов.
+// Ошибки отдельных серверов возвращаются вместе, по строке на сервер.
+func (p *Panel) ClearLogs(ctx context.Context, serverID string) error {
+	s, err := p.need()
+	if err != nil {
+		return err
+	}
+	if serverID != "" {
+		c, err := p.serverConn(s, serverID)
+		if err != nil {
+			return err
+		}
+		return clearLogs(ctx, c)
+	}
+	conns := s.onlineConns()
+	_, errs := forEach(conns, func(c *connector) (struct{}, error) { return struct{}{}, clearLogs(ctx, c) })
+	return errors.Join(errs...)
+}
+
+func clearLogs(ctx context.Context, c *connector) error {
+	err := c.call(ctx, nodeapi.MLogsClear, nil, nil)
+	var ae *appError
+	if errors.As(err, &ae) {
+		if strings.HasPrefix(ae.msg, "неизвестный метод") {
+			return fmt.Errorf("Сервер «%s» не поддерживает очистку журнала: обновите ноду", c.serverName())
+		}
+		return fmt.Errorf("Сервер «%s»: %w", c.serverName(), wrapRemote(err, nil))
+	}
+	return wrapRemote(err, nil) // ошибка связи уже содержит имя сервера
+}
 
 // RecentLogs — последние записи журналов всех онлайн-серверов (новые первыми).
 func (p *Panel) RecentLogs(ctx context.Context, limit int) ([]LogEntry, error) {

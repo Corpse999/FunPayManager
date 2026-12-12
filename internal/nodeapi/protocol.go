@@ -96,6 +96,7 @@ const (
 	MPluginsDelete      = "plugins.delete"       // IDParams → null
 
 	MLogsRecent = "logs.recent" // LogsParams → []core.LogDTO
+	MLogsClear  = "logs.clear"  // — → null
 )
 
 type IDParams struct {

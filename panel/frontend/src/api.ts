@@ -69,6 +69,7 @@ export const api = {
   deletePlugin: (sid: string, id: string) => App.DeletePlugin(sid, id),
 
   recentLogs: (n: number) => c<LogEntry[]>(App.RecentLogs(n)),
+  clearLogs: (serverID: string) => App.ClearLogs(serverID),
 
   legacyAccounts: () => c<AccountPublic[]>(App.LegacyAccounts()),
   migrateAccounts: (serverId: string, ids: string[]) => c<MigrateResult>(App.MigrateAccounts(serverId, ids)),

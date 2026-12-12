@@ -303,6 +303,12 @@ func (s *Store) RecentLogs(limit int) ([]LogEntry, error) {
 	return out, rows.Err()
 }
 
+// ClearLogs удаляет все записи журнала.
+func (s *Store) ClearLogs() error {
+	_, err := s.db.Exec("DELETE FROM event_log")
+	return err
+}
+
 func (s *Store) LogCount() (int, error) {
 	var n int
 	err := s.db.QueryRow("SELECT COUNT(*) FROM event_log").Scan(&n)

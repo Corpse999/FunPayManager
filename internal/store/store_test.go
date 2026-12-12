@@ -140,3 +140,22 @@ func TestPluginLogsCannotEvictAppLogs(t *testing.T) {
 		t.Fatalf("записи приложения вытеснены: %d", apps)
 	}
 }
+
+func TestClearLogs(t *testing.T) {
+	s, _ := open(t)
+	for i := 0; i < 3; i++ {
+		_ = s.AppendLog("", "info", "app", fmt.Sprint("m", i))
+	}
+	if err := s.ClearLogs(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.LogCount(); n != 0 {
+		t.Fatalf("count=%d", n)
+	}
+	if err := s.AppendLog("", "info", "app", "после очистки"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.LogCount(); n != 1 {
+		t.Fatalf("count=%d", n)
+	}
+}

@@ -211,6 +211,11 @@ func (a *App) RecentLogs(limit int) ([]panel.LogEntry, error) {
 	return a.panel.RecentLogs(a.bg(), limit)
 }
 
+// ClearLogs очищает журнал сервера serverID (пустой — всех онлайн-серверов).
+func (a *App) ClearLogs(serverID string) error {
+	return a.panel.ClearLogs(a.bg(), serverID)
+}
+
 // ---- перенос локальных аккаунтов ----
 
 func (a *App) LegacyAccounts() ([]accounts.Public, error) { return a.panel.LegacyAccounts() }

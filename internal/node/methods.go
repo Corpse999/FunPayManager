@@ -148,5 +148,6 @@ func methods(c *core.Core) map[string]handler {
 		nodeapi.MLogsRecent: listOf(func(p nodeapi.LogsParams) ([]core.LogDTO, error) {
 			return c.RecentLogs(p.Limit)
 		}),
+		nodeapi.MLogsClear: get(func() (any, error) { return nil, c.ClearLogs() }),
 	}
 }

@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
-import {Empty} from './ui'
+import {Confirm, Empty} from './ui'
 import type {LogEntry} from './types'
 
 const LEVEL: Record<string, string> = {info: 'Инфо', warn: 'Предупр.', error: 'Ошибка'}
@@ -11,6 +11,8 @@ export function LogView() {
   const [rows, setRows] = useState<LogEntry[] | null>(null)
   const [error, setError] = useState('')
   const [server, setServer] = useState('')
+  const [clearing, setClearing] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -24,6 +26,21 @@ export function LogView() {
   useEffect(() => {
     load()
   }, [load])
+
+  const clear = async () => {
+    setBusy(true)
+    let failed = ''
+    try {
+      await api.clearLogs(server)
+    } catch (e) {
+      failed = errMsg(e)
+    }
+    // Перечитываем в любом случае: при частичной ошибке часть серверов уже очищена.
+    await load()
+    if (failed) setError(failed)
+    setBusy(false)
+    setClearing(false)
+  }
 
   const shown = rows && server ? rows.filter(r => r.server_id === server) : rows
   const name = (id: string) => app.accounts.find(a => a.id === id)?.name ?? ''
@@ -40,6 +57,7 @@ export function LogView() {
             </select>
           )}
           <button className="btn" onClick={load}>Обновить</button>
+          <button className="btn danger" disabled={!rows} onClick={() => setClearing(true)}>Очистить</button>
         </div>
       </div>
       {error && <div className="error-box">{error}</div>}
@@ -47,21 +65,33 @@ export function LogView() {
       {shown && shown.length > 0 && (
         <table className="table log">
           <thead>
-            <tr><th>Время</th><th>Уровень</th><th>Сервер</th><th>Источник</th><th>Аккаунт</th><th>Сообщение</th></tr>
+            <tr><th>Время</th><th>Уровень</th><th>Сервер</th><th>Источник</th><th>Аккаунт</th><th className="log-msg">Сообщение</th></tr>
           </thead>
           <tbody>
             {shown.map(r => (
               <tr key={`${r.server_id}:${r.id}`} className={'lvl-' + r.level}>
-                <td className="nowrap">{new Date(r.ts).toLocaleString('ru-RU')}</td>
+                <td>{new Date(r.ts).toLocaleString('ru-RU')}</td>
                 <td>{LEVEL[r.level] ?? r.level}</td>
                 <td>{r.server_name}</td>
                 <td>{r.source}</td>
                 <td>{name(r.account_id)}</td>
-                <td className="wrap">{r.message}</td>
+                <td className="log-msg wrap">{r.message}</td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {clearing && (
+        <Confirm
+          title="Очистить журнал?"
+          text={server
+            ? `Все записи журнала сервера «${app.servers.find(s => s.id === server)?.name ?? ''}» будут удалены.`
+            : 'Все записи журнала будут удалены на всех подключённых серверах.'}
+          okLabel="Очистить"
+          busy={busy}
+          onOk={clear}
+          onCancel={() => setClearing(false)}
+        />
       )}
     </div>
   )
