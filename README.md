@@ -3,9 +3,15 @@
 [![CI](https://github.com/Corpse999/FunPayManager/actions/workflows/ci.yml/badge.svg)](https://github.com/Corpse999/FunPayManager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Corpse999/FunPayManager?include_prereleases)](https://github.com/Corpse999/FunPayManager/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)
 
 Управление несколькими аккаунтами [FunPay](https://funpay.com) из одного окна: чаты, лоты, автоответы и плагины.
 Аккаунты работают круглосуточно на вашем сервере, а десктопная панель служит пультом управления. Её можно выключить.
+
+> [!WARNING]
+> **Проект в стадии бета-тестирования.** Возможны ошибки, а между версиями — несовместимые изменения.
+> Перед обновлением делайте [резервную копию данных ноды](docs/deployment.md#резервная-копия) и читайте описание релиза.
+> Нашли ошибку — [создайте issue](https://github.com/Corpse999/FunPayManager/issues/new/choose).
 
 ```mermaid
 flowchart LR
