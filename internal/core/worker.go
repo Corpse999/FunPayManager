@@ -1,0 +1,359 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"sync"
+	"time"
+
+	"funpay-manager/internal/accounts"
+	"funpay-manager/internal/funpay"
+	"funpay-manager/internal/plugins"
+)
+
+const profileRefresh = 10 * time.Minute
+
+type worker struct {
+	c    *Core
+	s    *session
+	acc  accounts.Account // копия с секретами, только в памяти
+	stop context.CancelFunc
+	done chan struct{}
+
+	mu     sync.Mutex
+	client *funpay.Client
+	status AccountStatus
+
+	lastClientLog string
+}
+
+// clientLog пишет предупреждения клиента (пропущенные битые элементы) в журнал; повторы подряд подавляются.
+func (w *worker) clientLog(format string, args ...any) {
+	msg := redact(fmt.Sprintf(format, args...), w.secrets())
+	w.mu.Lock()
+	dup := msg == w.lastClientLog
+	w.lastClientLog = msg
+	w.mu.Unlock()
+	if !dup {
+		w.c.logf(w.s, w.acc.ID, "warn", "funpay", msg)
+	}
+}
+
+func (w *worker) secrets() []string {
+	return []string{w.acc.GoldenKey, w.acc.Proxy.Username, w.acc.Proxy.Password}
+}
+
+func (w *worker) getClient() *funpay.Client {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.client
+}
+
+func (w *worker) getStatus() AccountStatus {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.status
+}
+
+// setStatus обновляет статус и, если он изменился, шлёт событие на фронтенд и в плагины.
+func (w *worker) setStatus(f func(st *AccountStatus)) {
+	w.mu.Lock()
+	old := w.status
+	f(&w.status)
+	cur := w.status
+	w.mu.Unlock()
+	if cur == old {
+		return
+	}
+	w.c.emit("fp:account_status", cur)
+	if cur.State != old.State {
+		w.c.dispatch(w.s, plugins.Event{Type: "account_status", AccountID: w.acc.ID, Data: map[string]any{
+			"state": cur.State, "username": cur.Username, "error": cur.Error,
+		}})
+	}
+}
+
+func (c *Core) dispatch(s *session, ev plugins.Event) {
+	if c.cfg.OnPluginEvent != nil {
+		c.cfg.OnPluginEvent(ev)
+	}
+	s.pm.Dispatch(ev)
+}
+
+// startWorker перезапускает воркер аккаунта. Весь цикл «остановить, прочитать аккаунт, вставить»
+// выполняется под s.lcMu, поэтому параллельные вызовы и Lock не оставляют осиротевших воркеров.
+func (c *Core) startWorker(s *session, id string) {
+	s.lcMu.Lock()
+	defer s.lcMu.Unlock()
+	c.stopWorkerLocked(s, id)
+	if s.closed {
+		return
+	}
+	a, err := s.accs.Get(id)
+	if err != nil {
+		return
+	}
+	if !a.Enabled {
+		c.emit("fp:account_status", AccountStatus{AccountID: id, State: StateDisabled})
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &worker{c: c, s: s, acc: a, stop: cancel, done: make(chan struct{}),
+		status: AccountStatus{AccountID: id, State: StateConnecting}}
+	s.wmu.Lock()
+	s.workers[id] = w
+	s.wmu.Unlock()
+	c.emit("fp:account_status", w.status)
+	go w.run(ctx)
+}
+
+func (c *Core) stopWorker(s *session, id string) {
+	s.lcMu.Lock()
+	defer s.lcMu.Unlock()
+	c.stopWorkerLocked(s, id)
+}
+
+func (c *Core) stopWorkerLocked(s *session, id string) {
+	s.wmu.Lock()
+	w := s.workers[id]
+	delete(s.workers, id)
+	s.wmu.Unlock()
+	if w != nil {
+		w.stop()
+		<-w.done
+	}
+}
+
+func (c *Core) stopAllWorkers(s *session) {
+	s.wmu.Lock()
+	ws := make([]*worker, 0, len(s.workers))
+	for _, w := range s.workers {
+		ws = append(ws, w)
+	}
+	s.workers = map[string]*worker{}
+	s.wmu.Unlock()
+	for _, w := range ws {
+		w.stop()
+	}
+	for _, w := range ws {
+		<-w.done
+	}
+}
+
+func (c *Core) workerFor(s *session, id string) (*worker, error) {
+	s.wmu.Lock()
+	w := s.workers[id]
+	s.wmu.Unlock()
+	if w == nil {
+		return nil, ErrAccountNoConn
+	}
+	return w, nil
+}
+
+// clientFor возвращает клиента аккаунта для действий пользователя и плагинов.
+func (c *Core) clientFor(s *session, id string) (*funpay.Client, *worker, error) {
+	w, err := c.workerFor(s, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	cl := w.getClient()
+	if cl == nil {
+		return nil, nil, ErrAccountNoConn
+	}
+	if w.getStatus().State == StateUnauthorized {
+		return nil, nil, funpay.ErrUnauthorized
+	}
+	return cl, w, nil
+}
+
+func (w *worker) run(ctx context.Context) {
+	defer close(w.done)
+	c := w.c
+	cl, err := funpay.New(funpay.Config{
+		GoldenKey: w.acc.GoldenKey, UserAgent: w.acc.UserAgent,
+		ProxyURL: w.acc.ProxyURL(), BaseURL: c.cfg.BaseURL,
+		Logf: w.clientLog,
+	})
+	if err != nil {
+		msg := c.humanError(err, w.secrets()...)
+		w.setStatus(func(st *AccountStatus) {
+			st.State, st.Error = StateError, "Некорректные настройки аккаунта: "+msg
+		})
+		c.logf(w.s, w.acc.ID, "error", "account", "не удалось создать клиента: "+msg)
+		return
+	}
+	w.mu.Lock()
+	w.client = cl
+	w.mu.Unlock()
+
+	needInit := true
+	var lastInit time.Time
+	failures := 0
+	hadError := false
+	for {
+		var evs []funpay.Event
+		var prof *funpay.Profile
+		var err error
+		switch {
+		case needInit || time.Since(lastInit) > profileRefresh:
+			cctx, cancel := context.WithTimeout(ctx, opTimeout)
+			prof, err = cl.Init(cctx)
+			cancel()
+		default:
+			cctx, cancel := context.WithTimeout(ctx, opTimeout)
+			evs, err = cl.Poll(cctx)
+			cancel()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if errors.Is(err, funpay.ErrUnauthorized) {
+				w.setStatus(func(st *AccountStatus) {
+					st.State, st.Error = StateUnauthorized, "Ключ недействителен: обновите golden_key"
+				})
+				c.logf(w.s, w.acc.ID, "error", "account", "ключ golden_key недействителен, опрос остановлен")
+				return
+			}
+			failures++
+			msg := c.humanError(err, w.secrets()...)
+			w.setStatus(func(st *AccountStatus) { st.State, st.Error = StateError, msg })
+			if failures == 1 {
+				c.logf(w.s, w.acc.ID, "warn", "account", "ошибка соединения: "+msg)
+			}
+			hadError = true
+			if !sleepCtx(ctx, backoff(failures, c.cfg.BackoffBase, c.cfg.BackoffMax)) {
+				return
+			}
+			continue
+		}
+		failures = 0
+		if prof != nil {
+			needInit, lastInit = false, time.Now()
+			w.setStatus(func(st *AccountStatus) {
+				st.State, st.Error = StateOnline, ""
+				st.Username, st.Balance = prof.Username, prof.Balance
+				st.ActiveSales, st.ActivePurchases = prof.ActiveSales, prof.ActivePurchases
+			})
+			if hadError {
+				c.logf(w.s, w.acc.ID, "info", "account", "соединение восстановлено")
+			} else {
+				c.logf(w.s, w.acc.ID, "info", "account", "подключён как "+prof.Username)
+			}
+			hadError = false
+		} else if w.getStatus().State != StateOnline {
+			w.setStatus(func(st *AccountStatus) { st.State, st.Error = StateOnline, "" })
+			c.logf(w.s, w.acc.ID, "info", "account", "соединение восстановлено")
+			hadError = false
+		}
+		for _, ev := range evs {
+			w.handleEvent(ctx, cl, ev)
+		}
+		if !sleepCtx(ctx, jitter(c.cfg.PollInterval)) {
+			return
+		}
+	}
+}
+
+func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.Event) {
+	c := w.c
+	id := w.acc.ID
+	switch ev.Type {
+	case funpay.EventNewMessage:
+		if ev.Message == nil {
+			return
+		}
+		m := w.fullMessage(ctx, cl, ev)
+		if !m.MineKnown {
+			// Авторство неизвестно: плагинам не отдаём (автоответчик мог бы ответить сам себе),
+			// фронтенду — только сигнал обновить список чатов.
+			c.emit("fp:event", EventDTO{AccountID: id, Type: string(funpay.EventChatsChanged), ChatID: ev.ChatID})
+			return
+		}
+		dto := toMessageDTO(m)
+		c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto})
+		c.dispatch(w.s, plugins.Event{Type: "message", AccountID: id, Data: map[string]any{
+			"chatId": ev.ChatID, "text": m.Text, "author": m.Author, "isMine": m.Mine, "messageId": m.ID,
+			"system": m.System, "authorId": m.AuthorID,
+		}})
+	case funpay.EventChatsChanged:
+		c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID})
+		c.dispatch(w.s, plugins.Event{Type: "chats_changed", AccountID: id, Data: map[string]any{"chatId": ev.ChatID}})
+	case funpay.EventOrdersCounters, funpay.EventNewOrder:
+		d := EventDTO{AccountID: id, Type: string(ev.Type)}
+		data := map[string]any{}
+		if ev.Counters != nil {
+			d.ActiveSales, d.ActivePurchases = ev.Counters.ActiveSales, ev.Counters.ActivePurchases
+			data["activeSales"], data["activePurchases"] = d.ActiveSales, d.ActivePurchases
+			w.setStatus(func(st *AccountStatus) { st.ActiveSales, st.ActivePurchases = d.ActiveSales, d.ActivePurchases })
+		}
+		c.emit("fp:event", d)
+		if ev.Type == funpay.EventNewOrder {
+			c.logf(w.s, id, "info", "account", "новый заказ (активных продаж: "+itoa(d.ActiveSales)+")")
+			c.dispatch(w.s, plugins.Event{Type: "order", AccountID: id, Data: data})
+		}
+		c.dispatch(w.s, plugins.Event{Type: "orders_counters", AccountID: id, Data: data})
+	}
+}
+
+// fullMessage возвращает сообщение с достоверным авторством. Poll уже подгружает последние сообщения
+// из истории (MineKnown=true); для остальных (превью) пробуем дотянуть историю сами.
+// Если авторство определить не удалось, MineKnown остаётся false.
+func (w *worker) fullMessage(ctx context.Context, cl *funpay.Client, ev funpay.Event) funpay.Message {
+	m := *ev.Message
+	m.ChatID = ev.ChatID
+	if m.MineKnown {
+		return m
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	hist, err := cl.ChatHistory(cctx, ev.ChatID, 0)
+	if err != nil || len(hist) == 0 {
+		return m
+	}
+	var pick *funpay.Message
+	if m.ID != 0 {
+		for i := range hist {
+			if hist[i].ID == m.ID {
+				pick = &hist[i]
+				break
+			}
+		}
+	}
+	if pick == nil { // нужного сообщения нет в истории: авторство неизвестно
+		return m
+	}
+	full := *pick
+	full.ChatID = ev.ChatID
+	return full
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// jitter — интервал ±20%.
+func jitter(d time.Duration) time.Duration {
+	return d - d/5 + time.Duration(rand.Int63n(int64(d)*2/5+1))
+}
+
+// backoff — base * 2^(n-1), не больше max.
+func backoff(n int, base, max time.Duration) time.Duration {
+	d := base
+	for i := 1; i < n && d < max; i++ {
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}

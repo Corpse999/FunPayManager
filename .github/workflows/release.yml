@@ -1,0 +1,117 @@
+# Релиз по тегу vX.Y.Z:
+#   1. образ ноды (linux/amd64, linux/arm64) → ghcr.io/<владелец репозитория>/funpay-manager-node:X.Y.Z (+ X.Y и latest);
+#   2. панель для Windows → GitHub Release; в её docker-compose.yml прописан образ ноды той же версии;
+#   3. к релизу прикладывается готовый docker-compose.yml для сервера.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  node-image:
+    name: Образ ноды → GHCR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # Ничего не публикуем, если тесты красные: образ с тегом latest попал бы в реестр раньше проверки.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Тесты
+        run: |
+          go vet ./...
+          go test ./...
+      # Финальный слой (alpine) выполняет RUN под целевой архитектурой — для arm64 нужна эмуляция.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/funpay-manager-node
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          # latest — только для стабильных версий (не v1.2.3-rc.1)
+          flavor: latest=auto
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+
+  panel:
+    name: Панель (Windows) → GitHub Release
+    needs: node-image
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.node-image.outputs.version }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: panel/go.mod
+          cache-dependency-path: panel/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel/frontend/package-lock.json
+      - name: Образ ноды этой версии
+        run: |
+          owner=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "NODE_IMAGE=ghcr.io/${owner}/funpay-manager-node:${VERSION}" >> "$GITHUB_ENV"
+      - name: Сборка интерфейса
+        working-directory: panel/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Версия в метаданных exe
+        working-directory: panel
+        run: |
+          node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync("wails.json","utf8"));j.info.productVersion=process.env.VERSION.split("-")[0];fs.writeFileSync("wails.json",JSON.stringify(j,null,2)+"\n")'
+      - name: wails build
+        working-directory: panel
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+          wails build -s -trimpath -ldflags "-X funpay-manager/internal/panel.NodeImage=${NODE_IMAGE}"
+      - name: Файлы релиза
+        run: |
+          mkdir dist
+          cp panel/build/bin/FunpayManager.exe "dist/FunpayManager-${VERSION}-windows-amd64.exe"
+          sed -E "s#ghcr.io/[a-z0-9._-]+/funpay-manager-node:latest#${NODE_IMAGE}#g" deploy/docker-compose.yml > dist/docker-compose.yml
+          grep -q "${NODE_IMAGE}" dist/docker-compose.yml
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: GitHub Release
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" dist/* --verify-tag --generate-notes --title "FunPay Manager ${TAG}" $prerelease

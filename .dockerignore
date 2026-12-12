@@ -1,0 +1,33 @@
+# VCS, локальные инструменты, секреты и рабочие данные не должны попадать в контекст сборки
+.git
+.gitignore
+.claude
+.idea
+.vscode
+CLAUDE.md
+IMPORTANT_NOTE.md
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+vault.dat
+.vault-*.tmp
+*.log
+*.bak
+*.pem
+*.key
+
+# десктопная панель (отдельный Go-модуль), CI и файлы развёртывания: ноде не нужны
+panel
+.github
+deploy
+docs
+*.md
+Dockerfile
+.dockerignore

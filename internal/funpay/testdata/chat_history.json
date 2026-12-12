@@ -1,0 +1,39 @@
+{
+ "chat": {
+  "node": {
+   "id": 2002,
+   "name": "users-1001-2002",
+   "silent": 0
+  },
+  "messages": [
+   {
+    "id": 5000,
+    "author": 2002,
+    "html": "<div class=\"chat-msg-item\" id=\"message-5000\"><div class=\"chat-message\"><div class=\"chat-msg-head\"><div class=\"media media-user\"><div class=\"media-body\"><div class=\"media-user-name\"><a href=\"https://funpay.com/users/2002/\">Buyer_One</a></div><div class=\"chat-msg-date\" title=\"10 декабря, 12:30:11\">12:30</div></div></div></div><div class=\"chat-msg-body\"><div class=\"chat-msg-text\">Привет<br>Есть в наличии?</div></div></div></div>",
+    "tag": "x"
+   },
+   {
+    "id": 5001,
+    "author": 2002,
+    "html": "<div class=\"chat-msg-item\" id=\"message-5001\"><div class=\"chat-message\"><div class=\"chat-msg-body\"><div class=\"chat-msg-text\">Жду ответа</div></div></div></div>",
+    "tag": "x"
+   },
+   {
+    "id": 5002,
+    "author": 1001,
+    "html": "<div class=\"chat-msg-item\" id=\"message-5002\"><div class=\"chat-message\"><div class=\"chat-msg-head\"><div class=\"media media-user\"><div class=\"media-body\"><div class=\"media-user-name\"><a href=\"https://funpay.com/users/1001/\">TestSeller</a></div><div class=\"chat-msg-date\" title=\"10 декабря, 12:31:00\">12:30</div></div></div></div><div class=\"chat-msg-body\"><div class=\"chat-msg-text\">Да, есть &lt;3</div></div></div></div>",
+    "tag": "x"
+   },
+   {
+    "id": 5003,
+    "author": 0,
+    "html": "<div class=\"chat-msg-item\"><div class=\"chat-message\"><div class=\"chat-msg-body\"><div class=\"alert alert-with-icon alert-info\">Покупатель оплатил заказ #ABC123.</div></div></div></div>"
+   },
+   {
+    "id": 5004,
+    "author": 2002,
+    "html": "<div class=\"chat-msg-item\"><div class=\"chat-message\"><div class=\"chat-msg-body\"><a class=\"chat-img-link\" href=\"https://funpay.com/chat/image/1.png\"><img alt=\"1.png\"></a></div></div></div>"
+   }
+  ]
+ }
+}

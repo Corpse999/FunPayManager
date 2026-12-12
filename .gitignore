@@ -1,0 +1,24 @@
+# Build and dependencies
+/panel/build/bin/
+/panel/frontend/dist/
+/panel/frontend/node_modules/
+/panel/frontend/package.json.md5
+/fpm-node
+/fpm-node.exe
+
+# Local configuration and working data
+/.claude/
+/CLAUDE.md
+/IMPORTANT_NOTE.md
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+vault.dat
+.vault-*.tmp
+*.log
+*.bak

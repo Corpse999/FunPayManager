@@ -1,0 +1,24 @@
+{
+ "objects": [
+  {
+   "type": "chat_bookmarks",
+   "id": 1001,
+   "tag": "tagchat01",
+   "data": {
+    "order": 2,
+    "counter": 1,
+    "html": "<div class=\"contact-list\"><a href=\"https://funpay.com/chat/?node=2002\" class=\"contact-item unread\" data-id=\"2002\" data-node-msg=\"5002\" data-user-msg=\"4990\" data-name=\"users-1001-2002\"><div class=\"avatar-photo\" style=\"background-image: url(/img/layout/avatar.png);\"></div><div class=\"media-user-name\">Buyer_One</div><div class=\"contact-item-time\">12:34</div><div class=\"contact-item-message\">Здравствуйте, ещё актуально?</div></a><a href=\"https://funpay.com/chat/?node=2003\" class=\"contact-item\" data-id=\"2003\" data-node-msg=\"5100\" data-user-msg=\"5100\" data-name=\"users-1001-2003\"><div class=\"avatar-photo\" style=\"background-image: url(/img/layout/avatar.png);\"></div><div class=\"media-user-name\">Buyer_Two</div><div class=\"contact-item-time\">вчера</div><div class=\"contact-item-message\">Спасибо, всё получил</div></a></div>"
+   }
+  },
+  {
+   "type": "orders_counters",
+   "id": 1001,
+   "tag": "tagord001",
+   "data": {
+    "buyer": 1,
+    "seller": 3
+   }
+  }
+ ],
+ "response": false
+}

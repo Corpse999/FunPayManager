@@ -1,0 +1,283 @@
+import {useCallback, useEffect, useMemo, useState} from 'react'
+import {api, errMsg} from './api'
+import {useApp} from './ctx'
+import {Confirm, Empty, Field, Modal} from './ui'
+import type {Lot, LotForm} from './types'
+
+type FieldValue = string | boolean | string[]
+
+const asStr = (v: FieldValue | undefined): string => (typeof v === 'string' ? v : '')
+
+function LotEditor(props: {
+  accountId: string
+  lotId: number
+  nodeId: number
+  onClose: () => void
+  onSaved: () => void
+  onDelete?: () => void
+}) {
+  const app = useApp()
+  const [form, setForm] = useState<LotForm | null>(null)
+  const [values, setValues] = useState<Record<string, FieldValue>>({})
+  const [loadError, setLoadError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    const p = props.lotId > 0 ? api.getLotForm(props.accountId, props.lotId) : api.getNewLotForm(props.accountId, props.nodeId)
+    p.then(f => {
+      if (!alive) return
+      setForm(f)
+      const v: Record<string, FieldValue> = {}
+      for (const fl of f.fields) {
+        if (fl.type === 'hidden') continue
+        v[fl.name] = fl.type === 'checkbox' ? fl.checked : fl.multiple ? [...fl.values] : fl.value
+      }
+      setValues(v)
+    }).catch(e => alive && setLoadError(errMsg(e)))
+    return () => {
+      alive = false
+    }
+  }, [props.accountId, props.lotId, props.nodeId])
+
+  async function save() {
+    if (!form) return
+    setBusy(true)
+    setMessage('')
+    setFieldErrors({})
+    try {
+      const r = await api.saveLot(props.accountId, form.lot_id, form.node_id, values)
+      if (r.ok) {
+        app.toast('success', 'Лот сохранён')
+        props.onSaved()
+      } else {
+        setFieldErrors(r.field_errors ?? {})
+        setMessage(r.message || (Object.keys(r.field_errors ?? {}).length ? 'Исправьте ошибки в полях' : 'Сайт отклонил сохранение'))
+      }
+    } catch (e) {
+      setMessage(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const set = (name: string, v: FieldValue) => setValues(p => ({...p, [name]: v}))
+
+  return (
+    <Modal title={props.lotId > 0 ? `Лот #${props.lotId}` : `Новый лот (категория ${props.nodeId})`} onClose={props.onClose} wide>
+      {loadError && <div className="error-box">{loadError}</div>}
+      {!form && !loadError && <div className="muted">Загрузка формы…</div>}
+      {form && (
+        <div className="form-grid">
+          {form.fields.filter(f => f.type !== 'hidden').map(f => {
+            const err = fieldErrors[f.name]
+            const label = f.label || f.name
+            const v = asStr(values[f.name])
+            const lbl = f.required ? label + ' *' : label
+            switch (f.type) {
+              case 'textarea':
+                return <Field key={f.name} label={lbl} error={err}><textarea rows={5} value={v} onChange={e => set(f.name, e.target.value)} /></Field>
+              case 'select':
+                if (f.multiple) {
+                  const sel = Array.isArray(values[f.name]) ? (values[f.name] as string[]) : []
+                  return (
+                    <Field key={f.name} label={lbl} error={err} hint="Ctrl+клик — выбрать несколько">
+                      <select multiple size={Math.min(8, Math.max(3, f.options.length))} value={sel}
+                        onChange={e => set(f.name, Array.from(e.target.selectedOptions, o => o.value))}>
+                        {f.options.map(o => <option key={o.value} value={o.value}>{o.label || o.value}</option>)}
+                      </select>
+                    </Field>
+                  )
+                }
+                return (
+                  <Field key={f.name} label={lbl} error={err}>
+                    <select value={v} onChange={e => set(f.name, e.target.value)}>
+                      {f.options.map(o => <option key={o.value} value={o.value}>{o.label || o.value}</option>)}
+                    </select>
+                  </Field>
+                )
+              case 'checkbox':
+                return (
+                  <div key={f.name} className={'field' + (err ? ' has-error' : '')}>
+                    <label className="check">
+                      <input type="checkbox" checked={values[f.name] === true} onChange={e => set(f.name, e.target.checked)} /> {lbl}
+                    </label>
+                    {err && <span className="field-error">{err}</span>}
+                  </div>
+                )
+              case 'radio':
+                return (
+                  <div key={f.name} className={'field' + (err ? ' has-error' : '')}>
+                    <span className="field-label">{lbl}</span>
+                    <div className="radio-group">
+                      {f.options.map(o => (
+                        <label key={o.value} className="check">
+                          <input type="radio" name={'f_' + f.name} checked={v === o.value} onChange={() => set(f.name, o.value)} /> {o.label || o.value}
+                        </label>
+                      ))}
+                    </div>
+                    {err && <span className="field-error">{err}</span>}
+                  </div>
+                )
+              default:
+                return <Field key={f.name} label={lbl} error={err}><input value={v} onChange={e => set(f.name, e.target.value)} /></Field>
+            }
+          })}
+          {message && <div className="error-box">{message}</div>}
+          <div className="actions">
+            {props.onDelete && <button className="btn danger push-left" onClick={props.onDelete}>Удалить лот</button>}
+            <button className="btn" onClick={props.onClose}>Отмена</button>
+            <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Сохранение…' : 'Сохранить'}</button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+export function LotsView() {
+  const app = useApp()
+  const acc = app.accountId
+  const [lots, setLots] = useState<Lot[] | null>(null)
+  const [error, setError] = useState('')
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all')
+  const [editor, setEditor] = useState<{lotId: number; nodeId: number} | null>(null)
+  const [deleting, setDeleting] = useState<number | null>(null)
+  const [newNode, setNewNode] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!acc) return
+    setError('')
+    try {
+      setLots(await api.getLots(acc))
+    } catch (e) {
+      setLots([])
+      setError(errMsg(e))
+    }
+  }, [acc])
+
+  useEffect(() => {
+    setLots(null)
+    load()
+  }, [load])
+
+  const groups = useMemo(() => {
+    const needle = q.trim().toLowerCase()
+    const m = new Map<string, {nodeId: number; lots: Lot[]}>()
+    for (const l of lots ?? []) {
+      if (filter === 'active' && !l.active) continue
+      if (filter === 'inactive' && l.active) continue
+      if (needle && !(l.title.toLowerCase().includes(needle) || l.category.toLowerCase().includes(needle) || String(l.id) === needle)) continue
+      const key = l.category || 'Без категории'
+      const g = m.get(key) ?? {nodeId: l.node_id, lots: []}
+      g.lots.push(l)
+      m.set(key, g)
+    }
+    return [...m.entries()]
+  }, [lots, q, filter])
+
+  async function raise(nodeId: number) {
+    try {
+      const r = await api.raiseLots(acc, nodeId)
+      app.toast(r.ok ? 'success' : 'info', r.message + (r.wait > 0 ? ` (подождите ${Math.ceil(r.wait / 60)} мин)` : ''))
+    } catch (e) {
+      app.toast('error', errMsg(e))
+    }
+  }
+
+  async function remove() {
+    if (deleting == null) return
+    setBusy(true)
+    try {
+      await api.deleteLot(acc, deleting)
+      app.toast('success', 'Лот удалён')
+      setDeleting(null)
+      setEditor(null)
+      load()
+    } catch (e) {
+      app.toast('error', errMsg(e))
+      setDeleting(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function createNew() {
+    const n = Number(newNode.trim())
+    if (!Number.isInteger(n) || n <= 0) return app.toast('error', 'Введите числовой ID категории (node), например 1234')
+    setEditor({lotId: 0, nodeId: n})
+  }
+
+  if (!acc) return <div className="page"><Empty>Добавьте аккаунт на вкладке «Аккаунты».</Empty></div>
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h2>Лоты</h2>
+        <div className="toolbar">
+          <input className="search" placeholder="Поиск по названию, категории или ID" value={q} onChange={e => setQ(e.target.value)} />
+          <select value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+            <option value="all">Все</option>
+            <option value="active">Активные</option>
+            <option value="inactive">Неактивные</option>
+          </select>
+          <button className="btn" onClick={load}>Обновить</button>
+        </div>
+      </div>
+      <div className="toolbar new-lot">
+        <input className="node-input" placeholder="ID категории (node)" value={newNode} onChange={e => setNewNode(e.target.value)} />
+        <button className="btn primary" onClick={createNew}>Создать лот</button>
+      </div>
+      {error && <div className="error-box">{error}</div>}
+      {lots === null && !error && <div className="muted">Загрузка…</div>}
+      {lots !== null && groups.length === 0 && !error && <Empty>Лотов не найдено.</Empty>}
+      {groups.map(([cat, g]) => (
+        <section key={cat} className="lot-group">
+          <div className="lot-group-head">
+            <h3>{cat}</h3>
+            {g.nodeId > 0 && <button className="btn" onClick={() => raise(g.nodeId)}>Поднять</button>}
+          </div>
+          <table className="table">
+            <thead><tr><th>ID</th><th>Описание</th><th>Сервер</th><th>Кол-во</th><th>Цена</th><th>Статус</th><th /></tr></thead>
+            <tbody>
+              {g.lots.map(l => (
+                <tr key={l.id} className={l.active ? '' : 'inactive'}>
+                  <td>{l.id}</td>
+                  <td className="wrap">{l.title}</td>
+                  <td>{l.server || '—'}</td>
+                  <td>{l.amount || '—'}</td>
+                  <td className="nowrap">{l.price_text || l.price}</td>
+                  <td>{l.active ? 'Активен' : 'Неактивен'}{l.auto_delivery ? ', автовыдача' : ''}</td>
+                  <td className="nowrap">
+                    <button className="btn" onClick={() => setEditor({lotId: l.id, nodeId: l.node_id})}>Изменить</button>{' '}
+                    <button className="btn danger" onClick={() => setDeleting(l.id)}>Удалить</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ))}
+      {editor && (
+        <LotEditor
+          accountId={acc}
+          lotId={editor.lotId}
+          nodeId={editor.nodeId}
+          onClose={() => setEditor(null)}
+          onSaved={() => {
+            setEditor(null)
+            load()
+          }}
+          onDelete={editor.lotId > 0 ? () => setDeleting(editor.lotId) : undefined}
+        />
+      )}
+      {deleting != null && (
+        <Confirm title="Удалить лот?" text={`Лот #${deleting} будет удалён на FunPay. Это действие нельзя отменить.`} busy={busy} onOk={remove} onCancel={() => setDeleting(null)} />
+      )}
+    </div>
+  )
+}

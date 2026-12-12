@@ -1,0 +1,901 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+)
+
+// proc — дочерний процесс одного плагина (родительская сторона IPC).
+// Ребёнку не доверяем: каждый его запрос проверяется по manifest, прочитанному родителем.
+type proc struct {
+	m      *Manager
+	man    Manifest
+	folder string
+
+	cmd  *exec.Cmd
+	lim  *limiter
+	pid  int
+	out  chan []byte // исходящие строки (ограниченная очередь)
+	done chan struct{}
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	stopping atomic.Bool
+	killOnce sync.Once
+	killWhy  atomic.Value // string: почему убили мы
+
+	pmu     sync.Mutex
+	pending map[int64]chan msg
+	nextID  int64
+
+	tmu  sync.RWMutex
+	tabs []TabInfo
+	subs map[string]bool
+
+	exitReason atomic.Value // string
+
+	stderrMu    sync.Mutex
+	stderrLines int
+	stderrTail  string
+
+	hostInflight atomic.Int32
+	rpcQ         chan func() // последовательная обработка не-Host запросов ребёнка
+	setMu        sync.Mutex
+	setLatest    []byte
+	setBusy      bool
+	setWake      chan struct{}
+	sawOOM       atomic.Bool
+
+	// ограничения частоты (только в родителе)
+	rlMu        sync.Mutex
+	logWin      int64
+	logCnt      int
+	notifyWin   int64
+	notifyCnt   int
+	refreshLast map[string]time.Time
+	refreshWait map[string]bool
+}
+
+const (
+	maxLogPerSecond  = 50
+	maxHostInflight  = 16
+	maxStderrLines   = 100
+	maxStderrLineLen = 500
+)
+
+func minimalEnv() []string {
+	// непустой срез: nil означал бы «унаследовать всё окружение родителя» (секреты ноды и т. п.)
+	env := []string{}
+	for _, k := range []string{"SystemRoot", "TEMP", "TMP"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	if sr := os.Getenv("SystemRoot"); sr != "" {
+		env = append(env, "PATH="+filepath.Join(sr, "System32")+";"+sr)
+	}
+	return env
+}
+
+func defaultHostCommand(pluginID string) *exec.Cmd {
+	exe, err := os.Executable()
+	if err != nil {
+		exe = os.Args[0]
+	}
+	cmd := exec.Command(exe, HostFlag)
+	cmd.Env = minimalEnv()
+	cmd.Dir = os.TempDir()
+	return cmd
+}
+
+// startProc запускает процесс, назначает ограничения и выполняет init. Блокируется до готовности плагина.
+func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
+	root, err := filepath.Abs(filepath.Join(m.dir, folder))
+	if err != nil {
+		return nil, err
+	}
+	var cmd *exec.Cmd
+	if m.hostCommand != nil {
+		cmd = m.hostCommand(man.ID)
+	} else {
+		cmd = defaultHostCommand(man.ID)
+	}
+	applyHostAttrs(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	lim, err := newLimiter(uint64(m.memoryLimit))
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		lim.close()
+		return nil, fmt.Errorf("запуск процесса плагина: %w", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &proc{
+		m: m, man: man, folder: folder, cmd: cmd, lim: lim, pid: cmd.Process.Pid,
+		out: make(chan []byte, m.queueSize+16), done: make(chan struct{}),
+		ctx: ctx, cancel: cancel,
+		pending: map[int64]chan msg{}, subs: map[string]bool{},
+		rpcQ: make(chan func(), 256), setWake: make(chan struct{}, 1),
+		refreshLast: map[string]time.Time{}, refreshWait: map[string]bool{},
+	}
+	// Сначала Job, затем init: до init ребёнок ничего не делает.
+	if err := lim.assign(p.pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		lim.close()
+		cancel()
+		return nil, err
+	}
+
+	var readers sync.WaitGroup
+	readers.Add(2)
+	go func() { defer readers.Done(); p.readLoop(stdout) }()
+	go func() { defer readers.Done(); p.stderrLoop(stderr) }()
+	go p.writeLoop(stdin)
+	go p.rpcWorker()
+	go p.settingsLoop()
+	go func() {
+		// Wait сразу после завершения процесса закрывает каналы и освобождает читателей, даже
+		// если дескриптор записи удерживает «зависший» умирающий процесс. Хвост вывода может потеряться.
+		werr := cmd.Wait()
+		readers.Wait()
+		p.finish(werr)
+	}()
+
+	settings, _ := m.effectiveSettings(man)
+	init := initMsg{Manifest: man, Root: root, Settings: settings,
+		TimeoutMs: m.timeout.Milliseconds(), QueueSize: m.queueSize, MemoryLimit: m.memoryLimit}
+	if m.testNet != nil {
+		init.TestAllowLoopback, init.TestRootPEM = m.testNet.AllowLoopback, m.testNet.RootPEM
+	}
+	if _, err := p.request("init", init, m.timeout+10*time.Second); err != nil {
+		p.stopHard("ошибка запуска")
+		return nil, err
+	}
+	// всё, что ребёнок отправил до ответа на init (регистрация вкладок, подписки), должно быть обработано
+	barrier := make(chan struct{})
+	select {
+	case p.rpcQ <- func() { close(barrier) }:
+		select {
+		case <-barrier:
+		case <-p.done:
+		case <-time.After(5 * time.Second):
+		}
+	default:
+	}
+	go p.pingLoop()
+	return p, nil
+}
+
+func (p *proc) finish(waitErr error) {
+	reason := ""
+	if why, _ := p.killWhy.Load().(string); why != "" {
+		reason = why
+	} else if p.stopping.Load() {
+		reason = "остановлен"
+	} else {
+		code := -1
+		if p.cmd.ProcessState != nil {
+			code = p.cmd.ProcessState.ExitCode()
+		}
+		if isOOMExit(code) || p.sawOOM.Load() || p.lim.exceeded() {
+			reason = "превышен лимит памяти"
+		} else {
+			reason = fmt.Sprintf("код %d", code)
+		}
+	}
+	p.exitReason.Store(reason)
+	p.cancel()
+	p.lim.close()
+	// разбудить ожидающих
+	p.pmu.Lock()
+	for id, ch := range p.pending {
+		ch <- msg{Re: id, E: "процесс плагина завершился"}
+		delete(p.pending, id)
+	}
+	p.pmu.Unlock()
+	close(p.done)
+}
+
+func (p *proc) reason() string {
+	r, _ := p.exitReason.Load().(string)
+	return r
+}
+
+func (p *proc) alive() bool {
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// kill немедленно завершает процесс; причина попадёт в сообщение об ошибке.
+func (p *proc) kill(why string) {
+	p.killOnce.Do(func() {
+		if why != "" {
+			p.killWhy.Store(why)
+		}
+		_ = p.cmd.Process.Kill()
+	})
+}
+
+func (p *proc) stopHard(why string) {
+	p.stopping.Store(true)
+	p.kill(why)
+	<-p.done
+}
+
+// stop — штатная остановка: shutdown, ожидание до 2 с, затем kill.
+func (p *proc) stop() {
+	p.stopping.Store(true)
+	if b, err := encodeMsg(msg{M: "shutdown"}); err == nil {
+		select {
+		case p.out <- b:
+		default:
+		}
+	}
+	select {
+	case <-p.done:
+		return
+	case <-time.After(2 * time.Second):
+	}
+	p.kill("")
+	select {
+	case <-p.done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func (p *proc) writeLoop(w io.WriteCloser) {
+	defer w.Close()
+	for {
+		select {
+		case b := <-p.out:
+			if _, err := w.Write(b); err != nil {
+				return
+			}
+		case <-p.done:
+			return
+		}
+	}
+}
+
+func (p *proc) stderrLoop(r io.Reader) {
+	_ = readLines(r, maxStderrLineLen*4, func(line []byte) error {
+		s := string(line)
+		if strings.Contains(s, "out of memory") || strings.Contains(s, "VirtualAlloc") {
+			p.sawOOM.Store(true)
+		}
+		if strings.HasPrefix(s, "fatal error:") || strings.HasPrefix(s, "panic:") {
+			// Go-процесс аварийно завершается; под лимитом job он может зависнуть при выходе — добиваем.
+			why := "аварийное завершение процесса плагина"
+			if p.sawOOM.Load() {
+				why = "превышен лимит памяти"
+			}
+			go p.kill(why)
+		}
+		if utf8.RuneCountInString(s) > maxStderrLineLen {
+			s = string([]rune(s)[:maxStderrLineLen])
+		}
+		p.stderrMu.Lock()
+		p.stderrLines++
+		n := p.stderrLines
+		p.stderrTail = s
+		p.stderrMu.Unlock()
+		if n <= maxStderrLines {
+			p.m.logPlugin(p.man.ID, "warn", "stderr: "+s)
+		}
+		return nil
+	})
+	// длинные строки stderr readLines прерывает; дочитываем остаток, чтобы процесс не завис на записи
+	_, _ = io.Copy(io.Discard, r)
+}
+
+func (p *proc) readLoop(r io.Reader) {
+	err := readLines(r, maxLine, func(line []byte) error {
+		m, err := decodeMsg(line)
+		if err != nil {
+			return err
+		}
+		return p.route(m)
+	})
+	if err != nil && !errors.Is(err, io.EOF) && p.alive() && !p.stopping.Load() {
+		// битый JSON или слишком длинная строка — ребёнок не доверен
+		p.m.logPlugin(p.man.ID, "error", "нарушение протокола, процесс плагина остановлен: "+err.Error())
+		p.kill("нарушение протокола IPC")
+	}
+	_, _ = io.Copy(io.Discard, r)
+}
+
+// ---- запросы родитель -> ребёнок ----
+
+func (p *proc) enqueue(b []byte) bool {
+	select {
+	case <-p.done:
+		return false
+	default:
+	}
+	select {
+	case p.out <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *proc) enqueueWait(b []byte, d time.Duration) bool {
+	select {
+	case p.out <- b:
+		return true
+	case <-p.done:
+		return false
+	case <-time.After(d):
+		return false
+	}
+}
+
+// request отправляет запрос и ждёт ответа.
+func (p *proc) request(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	var pj json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return nil, err
+		}
+		pj = b
+	}
+	p.pmu.Lock()
+	p.nextID++
+	id := p.nextID
+	ch := make(chan msg, 1)
+	p.pending[id] = ch
+	p.pmu.Unlock()
+	drop := func() { p.pmu.Lock(); delete(p.pending, id); p.pmu.Unlock() }
+	b, err := encodeMsg(msg{ID: id, M: method, P: pj})
+	if err != nil {
+		drop()
+		return nil, err
+	}
+	if !p.alive() {
+		drop()
+		return nil, errProcDead
+	}
+	if !p.enqueueWait(b, 2*time.Second) {
+		drop()
+		if !p.alive() {
+			return nil, errProcDead
+		}
+		return nil, errQueueFull
+	}
+	tm := time.NewTimer(timeout)
+	defer tm.Stop()
+	select {
+	case r := <-ch:
+		if r.E != "" {
+			return nil, errors.New(r.E)
+		}
+		return r.P, nil
+	case <-p.done:
+		drop()
+		return nil, errProcDead
+	case <-tm.C:
+		drop()
+		return nil, errReqTimeout
+	}
+}
+
+var (
+	errProcDead   = errors.New("процесс плагина завершился")
+	errReqTimeout = errors.New("плагин не ответил вовремя")
+)
+
+// requestKill — как request, но при таймауте считает процесс зависшим и убивает его.
+func (p *proc) requestKill(method string, params any) (json.RawMessage, error) {
+	// таймаут родителя строго больше таймаута ребёнка (timeout+5s)
+	res, err := p.request(method, params, p.m.timeout+10*time.Second)
+	if errors.Is(err, errReqTimeout) {
+		p.m.logPlugin(p.man.ID, "error", "процесс плагина завис ("+method+"), перезапуск")
+		p.kill("процесс не отвечает")
+	}
+	return res, err
+}
+
+func (p *proc) pingLoop() {
+	t := time.NewTicker(p.m.pingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-t.C:
+			if _, err := p.requestKill("ping", nil); err != nil && !p.alive() {
+				return
+			}
+		}
+	}
+}
+
+func (p *proc) sendEvent(typ, payload string) {
+	p.tmu.RLock()
+	sub := p.subs[typ]
+	p.tmu.RUnlock()
+	if !sub {
+		return
+	}
+	pj, _ := json.Marshal(map[string]string{"type": typ, "payload": payload})
+	b, err := encodeMsg(msg{M: "event", P: pj})
+	if err != nil {
+		return
+	}
+	if !p.enqueue(b) {
+		p.m.logPlugin(p.man.ID, "warn", "событие "+typ+" пропущено: "+errQueueFull.Error())
+	}
+}
+
+// sendSettings доставляет настройки по порядку: сразу в очередь, а если она полна (или уже идёт
+// отложенная доставка) — в слот «последние настройки», откуда их берёт единственная горутина (latest wins).
+func (p *proc) sendSettings(s map[string]any) {
+	pj, _ := json.Marshal(s)
+	b, err := encodeMsg(msg{M: "settings", P: pj})
+	if err != nil {
+		return
+	}
+	p.setMu.Lock()
+	if !p.setBusy && p.setLatest == nil && p.enqueue(b) {
+		p.setMu.Unlock()
+		return
+	}
+	p.setLatest = b
+	p.setMu.Unlock()
+	select {
+	case p.setWake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *proc) settingsLoop() {
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-p.setWake:
+		}
+		p.setMu.Lock()
+		b := p.setLatest
+		p.setLatest = nil
+		p.setBusy = b != nil
+		p.setMu.Unlock()
+		if b == nil {
+			continue
+		}
+		p.enqueueWait(b, 30*time.Second)
+		p.setMu.Lock()
+		p.setBusy = false
+		p.setMu.Unlock()
+		// могло прийти новое значение, пока доставляли
+		select {
+		case p.setWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// rpcWorker обрабатывает запросы ребёнка по порядку, не задерживая readLoop (ответы на ping).
+func (p *proc) rpcWorker() {
+	for {
+		select {
+		case <-p.done:
+			return
+		case f := <-p.rpcQ:
+			f()
+		}
+	}
+}
+
+// ---- запросы ребёнок -> родитель ----
+
+func (p *proc) respond(id int64, payload any, errText string) {
+	if id == 0 {
+		return
+	}
+	m := msg{Re: id, E: errText}
+	if errText == "" && payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			m.E = "ошибка сериализации"
+		} else {
+			m.P = b
+		}
+	}
+	b, err := encodeMsg(m)
+	if err != nil {
+		b, _ = encodeMsg(msg{Re: id, E: "ответ слишком большой"})
+	}
+	p.enqueueWait(b, 5*time.Second)
+}
+
+var methodPerm = map[string]string{
+	"accounts.list": PermActions, "chats.send": PermActions, "chats.list": PermActions, "orders.replyReview": PermActions, "orders.review": PermActions, "lots.list": PermActions,
+	"kv.get": PermStorage, "kv.set": PermStorage, "kv.delete": PermStorage, "kv.keys": PermStorage,
+	"subscribe":      PermEvents,
+	"ui.registerTab": PermUI, "ui.notify": PermUI, "ui.refresh": PermUI,
+}
+
+// route — только чтение и маршрутизация: ответы доставляются сразу, запросы уходят в обработчики.
+func (p *proc) route(m msg) error {
+	if m.Re != 0 {
+		p.pmu.Lock()
+		ch := p.pending[m.Re]
+		delete(p.pending, m.Re)
+		p.pmu.Unlock()
+		if ch != nil {
+			ch <- m
+		}
+		return nil
+	}
+	if _, ok := methodPerm[m.M]; !ok && m.M != "log" {
+		return fmt.Errorf("неизвестный метод %q", m.M)
+	}
+	switch m.M {
+	case "chats.send", "chats.list", "lots.list", "orders.replyReview", "orders.review":
+		if perm := methodPerm[m.M]; !p.man.Has(perm) {
+			go p.respond(m.ID, nil, "нет права "+perm)
+			return nil
+		}
+		if p.hostInflight.Add(1) > maxHostInflight {
+			p.hostInflight.Add(-1)
+			go p.respond(m.ID, nil, "слишком много одновременных запросов")
+			return nil
+		}
+		go func() {
+			defer p.hostInflight.Add(-1)
+			p.handleHost(m)
+		}()
+		return nil
+	}
+	select {
+	case p.rpcQ <- func() { p.handle(m) }:
+	default:
+		if m.ID != 0 {
+			go p.respond(m.ID, nil, "приложение перегружено")
+		} // уведомления при перегрузке отбрасываются
+	}
+	return nil
+}
+
+func (p *proc) handle(m msg) (retErr error) {
+	if m.Re != 0 {
+		p.pmu.Lock()
+		ch := p.pending[m.Re]
+		delete(p.pending, m.Re)
+		p.pmu.Unlock()
+		if ch != nil {
+			ch <- m
+		}
+		return nil
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			p.m.logPlugin(p.man.ID, "error", fmt.Sprintf("внутренняя ошибка обработки запроса %q: %v", m.M, rec))
+			p.respond(m.ID, nil, "внутренняя ошибка API")
+		}
+	}()
+	if perm, ok := methodPerm[m.M]; ok && !p.man.Has(perm) {
+		p.respond(m.ID, nil, "нет права "+perm)
+		return nil
+	}
+	switch m.M {
+	case "log":
+		var a struct{ Level, Msg string }
+		a.Level, a.Msg = jsonStr(m.P, "level"), jsonStr(m.P, "msg")
+		p.doLog(a.Level, a.Msg)
+	case "subscribe":
+		typ := jsonStr(m.P, "type")
+		if EventTypes[typ] {
+			p.tmu.Lock()
+			p.subs[typ] = true
+			p.tmu.Unlock()
+		}
+	case "ui.registerTab":
+		p.registerTab(jsonStr(m.P, "id"), jsonStr(m.P, "title"))
+	case "ui.notify":
+		p.doNotify(jsonStr(m.P, "text"))
+	case "ui.refresh":
+		p.doRefresh(jsonStr(m.P, "tabId"))
+	case "kv.get", "kv.set", "kv.delete", "kv.keys":
+		p.handleKV(m)
+	case "accounts.list":
+		list := []any{}
+		if h := p.m.host; h != nil {
+			for _, a := range h.Accounts() {
+				list = append(list, a)
+			}
+		}
+		p.respond(m.ID, list, "")
+	}
+	return nil
+}
+
+func jsonStr(raw json.RawMessage, key string) string {
+	var mm map[string]json.RawMessage
+	if json.Unmarshal(raw, &mm) != nil {
+		return ""
+	}
+	var s string
+	_ = json.Unmarshal(mm[key], &s)
+	return s
+}
+
+func (p *proc) handleHost(m msg) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			p.m.logPlugin(p.man.ID, "error", fmt.Sprintf("паника Host: %v", rec))
+			p.respond(m.ID, nil, "внутренняя ошибка API")
+		}
+	}()
+	h := p.m.host
+	if h == nil {
+		p.respond(m.ID, nil, "хост недоступен")
+		return
+	}
+	var a struct {
+		AccountID string `json:"accountId"`
+		ChatID    int64  `json:"chatId"`
+		Text      string `json:"text"`
+		OrderID   string `json:"orderId"`
+	}
+	if err := json.Unmarshal(m.P, &a); err != nil || a.AccountID == "" || len(a.AccountID) > 100 {
+		p.respond(m.ID, nil, "некорректные аргументы")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithValue(p.ctx, ctxKey{}, p.man.ID), 45*time.Second) // меньше таймаута ребёнка (60 с): дублей при повторе нет
+	defer cancel()
+	switch m.M {
+	case "chats.send":
+		if a.ChatID <= 0 || strings.TrimSpace(a.Text) == "" || utf8.RuneCountInString(a.Text) > maxSendText {
+			p.respond(m.ID, nil, "некорректные аргументы")
+			return
+		}
+		if err := h.SendMessage(ctx, a.AccountID, a.ChatID, a.Text); err != nil {
+			p.respond(m.ID, nil, err.Error())
+			return
+		}
+		p.respond(m.ID, nil, "")
+	case "orders.replyReview":
+		if !validOrderID(a.OrderID) || strings.TrimSpace(a.Text) == "" || utf8.RuneCountInString(a.Text) > maxReviewText {
+			p.respond(m.ID, nil, "некорректные аргументы")
+			return
+		}
+		if err := h.ReplyReview(ctx, a.AccountID, a.OrderID, a.Text); err != nil {
+			p.respond(m.ID, nil, err.Error())
+			return
+		}
+		p.respond(m.ID, nil, "")
+	case "orders.review":
+		if !validOrderID(a.OrderID) {
+			p.respond(m.ID, nil, "некорректные аргументы")
+			return
+		}
+		res, err := h.OrderReview(ctx, a.AccountID, a.OrderID)
+		if err != nil {
+			p.respond(m.ID, nil, err.Error())
+			return
+		}
+		p.respond(m.ID, res, "")
+	case "chats.list":
+		res, err := h.Chats(ctx, a.AccountID)
+		p.respondResult(m.ID, res, err)
+	case "lots.list":
+		res, err := h.Lots(ctx, a.AccountID)
+		p.respondResult(m.ID, res, err)
+	}
+}
+
+func (p *proc) respondResult(id int64, res any, err error) {
+	if err != nil {
+		p.respond(id, nil, err.Error())
+		return
+	}
+	if res == nil {
+		res = []any{}
+	}
+	p.respond(id, res, "")
+}
+
+func (p *proc) handleKV(m msg) {
+	st := p.m.store
+	id := p.man.ID
+	key := jsonStr(m.P, "key")
+	if m.M != "kv.keys" && (key == "" || len(key) > maxStorageKey) {
+		p.respond(m.ID, nil, "некорректный ключ")
+		return
+	}
+	switch m.M {
+	case "kv.get":
+		v, ok, err := st.KVGet(id, key)
+		if err != nil {
+			p.respond(m.ID, nil, "ошибка чтения")
+			return
+		}
+		p.respond(m.ID, map[string]any{"found": ok, "value": v}, "")
+	case "kv.set":
+		var kv struct {
+			Value *string `json:"value"`
+		}
+		if json.Unmarshal(m.P, &kv) != nil || kv.Value == nil {
+			p.respond(m.ID, nil, "значение должно быть строкой")
+			return
+		}
+		v := *kv.Value
+		if len(v) > maxStorageValue {
+			p.respond(m.ID, nil, fmt.Sprintf("значение слишком большое (> %d байт)", maxStorageValue))
+			return
+		}
+		if err := st.KVSetLimited(id, key, v, maxStorageKeys); err != nil {
+			if strings.Contains(err.Error(), "лимит") {
+				p.respond(m.ID, nil, fmt.Sprintf("превышен лимит ключей (%d)", maxStorageKeys))
+			} else {
+				p.respond(m.ID, nil, "ошибка записи")
+			}
+			return
+		}
+		p.respond(m.ID, nil, "")
+	case "kv.delete":
+		if err := st.KVDelete(id, key); err != nil {
+			p.respond(m.ID, nil, "ошибка записи")
+			return
+		}
+		p.respond(m.ID, nil, "")
+	case "kv.keys":
+		ks, err := st.KVKeys(id)
+		if err != nil {
+			p.respond(m.ID, nil, "ошибка чтения")
+			return
+		}
+		if ks == nil {
+			ks = []string{}
+		}
+		p.respond(m.ID, ks, "")
+	}
+}
+
+func (p *proc) doLog(level, msg string) {
+	switch level {
+	case "info", "warn", "error":
+	default:
+		level = "info"
+	}
+	now := time.Now().Unix()
+	p.rlMu.Lock()
+	if p.logWin != now {
+		p.logWin, p.logCnt = now, 0
+	}
+	p.logCnt++
+	ok := p.logCnt <= maxLogPerSecond
+	p.rlMu.Unlock()
+	if !ok {
+		return
+	}
+	if len(msg) > maxLogMsg {
+		msg = strings.ToValidUTF8(msg[:maxLogMsg], "") + "…"
+	}
+	p.m.logPlugin(p.man.ID, level, msg)
+}
+
+func (p *proc) registerTab(id, title string) {
+	if !uiIDRe.MatchString(id) || title == "" || utf8.RuneCountInString(title) > 100 {
+		return
+	}
+	p.tmu.Lock()
+	defer p.tmu.Unlock()
+	for i := range p.tabs {
+		if p.tabs[i].ID == id {
+			p.tabs[i].Title = title
+			return
+		}
+	}
+	if len(p.tabs) >= maxTabs {
+		return
+	}
+	p.tabs = append(p.tabs, TabInfo{PluginID: p.man.ID, ID: id, Title: title})
+	sortTabs(p.tabs)
+}
+
+func (p *proc) hasTab(id string) bool {
+	p.tmu.RLock()
+	defer p.tmu.RUnlock()
+	for _, t := range p.tabs {
+		if t.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *proc) tabList() []TabInfo {
+	p.tmu.RLock()
+	defer p.tmu.RUnlock()
+	return append([]TabInfo(nil), p.tabs...)
+}
+
+func sortTabs(t []TabInfo) {
+	for i := 1; i < len(t); i++ {
+		for j := i; j > 0 && t[j].ID < t[j-1].ID; j-- {
+			t[j], t[j-1] = t[j-1], t[j]
+		}
+	}
+}
+
+func (p *proc) doNotify(text string) {
+	if utf8.RuneCountInString(text) > 500 {
+		text = string([]rune(text)[:500])
+	}
+	now := time.Now().Unix()
+	p.rlMu.Lock()
+	if p.notifyWin != now {
+		p.notifyWin, p.notifyCnt = now, 0
+	}
+	p.notifyCnt++
+	ok := p.notifyCnt <= maxNotifyPerSec
+	p.rlMu.Unlock()
+	if ok {
+		p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "notify", Text: text})
+	}
+}
+
+// doRefresh схлопывает refresh: не чаще 2 раз в секунду на вкладку.
+func (p *proc) doRefresh(id string) {
+	if !uiIDRe.MatchString(id) || !p.hasTab(id) {
+		return
+	}
+	const gap = 500 * time.Millisecond
+	p.rlMu.Lock()
+	since := time.Since(p.refreshLast[id])
+	if since >= gap {
+		p.refreshLast[id] = time.Now()
+		p.rlMu.Unlock()
+		p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "refresh", TabID: id})
+		return
+	}
+	if p.refreshWait[id] {
+		p.rlMu.Unlock()
+		return
+	}
+	p.refreshWait[id] = true
+	p.rlMu.Unlock()
+	time.AfterFunc(gap-since, func() {
+		p.rlMu.Lock()
+		p.refreshWait[id] = false
+		p.refreshLast[id] = time.Now()
+		p.rlMu.Unlock()
+		if p.alive() {
+			p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "refresh", TabID: id})
+		}
+	})
+}
