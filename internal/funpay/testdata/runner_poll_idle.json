@@ -1,0 +1,17 @@
+{
+ "objects": [
+  {
+   "type": "chat_bookmarks",
+   "id": 1001,
+   "tag": "tagchat02",
+   "data": false
+  },
+  {
+   "type": "orders_counters",
+   "id": 1001,
+   "tag": "tagord002",
+   "data": false
+  }
+ ],
+ "response": false
+}

@@ -1,0 +1,180 @@
+package nodeapi
+
+import "encoding/json"
+
+// Протокол панель ↔ нода. Транспорт — HTTPS с mTLS (см. secret.go).
+//
+//	GET  PathInfo   → Info (JSON)
+//	POST PathCall   → тело CallRequest, ответ CallResponse (JSON). Ошибка приложения
+//	                  (понятный пользователю русский текст) — HTTP 200 и поле error;
+//	                  ошибки протокола (неизвестный метод, плохой JSON, слишком большое тело) —
+//	                  HTTP 4xx с CallResponse{error}.
+//	GET  PathEvents → поток Server-Sent Events: "event: <имя>\ndata: <json>\n\n";
+//	                  раз в HeartbeatSeconds — комментарий ": ping\n\n".
+const (
+	ProtocolVersion = 1
+	DefaultPort     = 7443
+
+	PathInfo   = "/api/v1/info"
+	PathCall   = "/api/v1/call"
+	PathEvents = "/api/v1/events"
+
+	HeartbeatSeconds = 15
+	// MaxRequestBytes — предел тела запроса /call (установка плагина в base64 — самый крупный).
+	MaxRequestBytes = 8 << 20
+	// MaxPluginFiles / MaxPluginBytes — пределы установки плагина (число файлов и их суммарный размер).
+	MaxPluginFiles = 200
+	MaxPluginBytes = 5 << 20
+)
+
+// Version — версия сборки (задаётся через -ldflags "-X funpay-manager/internal/nodeapi.Version=...").
+var Version = "dev"
+
+// Info — ответ PathInfo.
+type Info struct {
+	Protocol  int    `json:"protocol"`
+	Version   string `json:"version"`
+	NodeID    string `json:"node_id"`
+	StartedAt int64  `json:"started_at"` // unix ms
+}
+
+type CallRequest struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+type CallResponse struct {
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
+// Имена событий потока PathEvents (совпадают с событиями фронтенда).
+const (
+	EventFP            = "fp:event"          // data: core.EventDTO
+	EventAccountStatus = "fp:account_status" // data: core.AccountStatus
+	EventPluginUI      = "plugin:ui"         // data: plugins.UIEvent
+)
+
+// Методы PathCall. В комментарии: параметры → результат.
+// Типы результатов — из internal/core, internal/accounts и internal/plugins.
+const (
+	MAccountsList     = "accounts.list"     // — → []accounts.Public
+	MAccountsAdd      = "accounts.add"      // core.AccountInput → accounts.Public
+	MAccountsUpdate   = "accounts.update"   // core.AccountInput → accounts.Public
+	MAccountsDelete   = "accounts.delete"   // IDParams → null
+	MAccountsStatuses = "accounts.statuses" // — → []core.AccountStatus
+	// MAccountsImport — перенос аккаунта с ПК: core.AccountInput с заданным ID (UUID) → accounts.Public.
+	// Идемпотентен: если аккаунт с таким ID уже есть на ноде, он возвращается без изменений (повтор
+	// после потерянного ответа не создаёт дубль).
+	MAccountsImport = "accounts.import"
+
+	MChatsList    = "chats.list"    // AccountParams → []core.ChatDTO
+	MChatsHistory = "chats.history" // ChatHistoryParams → []core.MessageDTO
+	MChatsImage   = "chats.image"   // ChatImageParams → string (data:-URL)
+	MChatsSend    = "chats.send"    // ChatSendParams → null
+	MChatsRead    = "chats.read"    // ChatParams → null
+	MUserStatus   = "users.status"  // UserStatusParams → core.UserStatusDTO
+
+	MLotsList    = "lots.list"     // AccountParams → []core.LotDTO
+	MLotsForm    = "lots.form"     // LotParams → core.LotFormDTO
+	MLotsNewForm = "lots.new_form" // CategoryParams → core.LotFormDTO
+	MLotsSave    = "lots.save"     // LotSaveParams → core.SaveLotResult
+	MLotsDelete  = "lots.delete"   // LotParams → null
+	MLotsRaise   = "lots.raise"    // CategoryParams → core.RaiseResult
+
+	MPluginsList        = "plugins.list"         // — → []plugins.PluginInfo
+	MPluginsEnable      = "plugins.enable"       // IDParams → null
+	MPluginsDisable     = "plugins.disable"      // IDParams → null
+	MPluginsReload      = "plugins.reload"       // IDParams → null
+	MPluginsReloadAll   = "plugins.reload_all"   // — → []plugins.PluginInfo
+	MPluginsSettings    = "plugins.settings"     // IDParams → []plugins.SettingView
+	MPluginsSetSettings = "plugins.set_settings" // PluginSettingsParams → null
+	MPluginsTabs        = "plugins.tabs"         // — → []plugins.TabInfo
+	MPluginsRenderTab   = "plugins.render_tab"   // TabParams → string (JSON дерева)
+	MPluginsTabAction   = "plugins.tab_action"   // TabActionParams → null
+	MPluginsInstall     = "plugins.install"      // PluginInstallParams → plugins.PluginInfo
+	MPluginsDelete      = "plugins.delete"       // IDParams → null
+
+	MLogsRecent = "logs.recent" // LogsParams → []core.LogDTO
+)
+
+type IDParams struct {
+	ID string `json:"id"`
+}
+
+type AccountParams struct {
+	AccountID string `json:"account_id"`
+}
+
+type ChatParams struct {
+	AccountID string `json:"account_id"`
+	ChatID    int64  `json:"chat_id"`
+}
+
+type ChatHistoryParams struct {
+	AccountID string `json:"account_id"`
+	ChatID    int64  `json:"chat_id"`
+	BeforeID  int64  `json:"before_id"`
+}
+
+type ChatImageParams struct {
+	AccountID string `json:"account_id"`
+	URL       string `json:"url"`
+}
+
+type ChatSendParams struct {
+	AccountID string `json:"account_id"`
+	ChatID    int64  `json:"chat_id"`
+	Text      string `json:"text"`
+}
+
+type UserStatusParams struct {
+	AccountID string `json:"account_id"`
+	UserID    int64  `json:"user_id"`
+}
+
+type LotParams struct {
+	AccountID string `json:"account_id"`
+	LotID     int64  `json:"lot_id"`
+}
+
+// CategoryParams — категория (раздел) FunPay; в core это nodeID, не путать с нодой-сервером.
+type CategoryParams struct {
+	AccountID  string `json:"account_id"`
+	CategoryID int64  `json:"category_id"`
+}
+
+type LotSaveParams struct {
+	AccountID  string         `json:"account_id"`
+	LotID      int64          `json:"lot_id"`
+	CategoryID int64          `json:"category_id"`
+	Values     map[string]any `json:"values"`
+}
+
+type PluginSettingsParams struct {
+	ID     string         `json:"id"`
+	Values map[string]any `json:"values"`
+}
+
+type TabParams struct {
+	PluginID string `json:"plugin_id"`
+	TabID    string `json:"tab_id"`
+}
+
+type TabActionParams struct {
+	PluginID string         `json:"plugin_id"`
+	TabID    string         `json:"tab_id"`
+	ActionID string         `json:"action_id"`
+	Values   map[string]any `json:"values"`
+}
+
+// PluginInstallParams — файлы плагина: относительный путь со слэшами "/" → содержимое
+// ([]byte кодируется в JSON как base64). В корне обязателен manifest.json; папка плагина
+// на ноде называется по id из манифеста. Существующий плагин с тем же id заменяется.
+type PluginInstallParams struct {
+	Files map[string][]byte `json:"files"`
+}
+
+type LogsParams struct {
+	Limit int `json:"limit"`
+}

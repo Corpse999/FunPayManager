@@ -1,0 +1,15 @@
+{
+  "id": "template",
+  "name": "Шаблон плагина",
+  "version": "0.1.0",
+  "author": "Ваше имя",
+  "description": "Отвечает на сообщение с ключевым словом и показывает статистику на своей вкладке.",
+  "main": "main.js",
+  "permissions": ["events", "actions", "storage", "ui"],
+  "settings": [
+    {"key": "enabled", "label": "Отвечать на сообщения", "type": "bool", "default": false},
+    {"key": "trigger", "label": "Ключевое слово (без учёта регистра)", "type": "string", "default": "!ping"},
+    {"key": "reply", "label": "Ответ ({buyer} — имя собеседника; пусто — не отвечать)", "type": "textarea", "default": "pong"},
+    {"key": "cooldown_sec", "label": "Пауза между ответами в одном чате, сек", "type": "number", "default": 30}
+  ]
+}

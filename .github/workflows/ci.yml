@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Нода и общий код (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l cmd internal plugins panel/*.go)
+          if [ -n "$out" ]; then echo "Не отформатированы:"; echo "$out"; exit 1; fi
+      - run: go vet ./...
+      # Windows-специфичный код (internal/plugins/job_windows.go и т. п.) Linux-сборка не видит.
+      - name: go vet (GOOS=windows)
+        run: GOOS=windows go vet ./...
+      - run: go test ./...
+
+  node-image:
+    name: Образ ноды (сборка без публикации)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          build-args: VERSION=ci-${{ github.sha }}
+
+  panel:
+    name: Панель (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: panel/go.mod
+          cache-dependency-path: panel/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel/frontend/package-lock.json
+      - name: Сборка интерфейса
+        working-directory: panel/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: go vet
+        working-directory: panel
+        run: go vet ./...
+      - name: wails build
+        working-directory: panel
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+          wails build -s -trimpath

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Редактирование предложения</title></head>
+<body data-app-data="{&quot;locale&quot;:&quot;ru&quot;,&quot;csrf-token&quot;:&quot;csrf-tok-BBBB2222&quot;,&quot;userId&quot;:1001}">
+<div class="user-link-name">TestSeller</div>
+<form action="https://funpay.com/lots/offerSave" method="post" class="form-offer-editor" data-offer="{&quot;amount&quot;:5}">
+<input type="hidden" name="csrf_token" value="csrf-tok-BBBB2222">
+<input type="hidden" name="offer_id" value="900001">
+<input type="hidden" name="node_id" value="3486">
+<div class="form-group">
+  <label class="control-label" for="f-server">Сервер</label>
+  <select name="server_id" id="f-server" class="form-control">
+    <option value="">Выберите</option>
+    <option value="10">EU</option>
+    <option value="11" selected>US</option>
+  </select>
+</div>
+<div class="form-group">
+  <label class="control-label">Краткое описание</label>
+  <input type="text" name="fields[summary][ru]" class="form-control" value="Тестовый аккаунт" required>
+</div>
+<div class="form-group">
+  <label class="control-label">Подробное описание</label>
+  <textarea name="fields[desc][ru]" class="form-control">Строка 1
+Строка 2</textarea>
+</div>
+<div class="form-group">
+  <label class="control-label">Цена</label>
+  <input type="text" name="price" class="form-control" value="54.99" required>
+  <span class="form-control-feedback">₽</span>
+</div>
+<div class="form-group">
+  <label class="control-label">Количество</label>
+  <input type="text" name="amount" class="form-control" value="5">
+</div>
+<div class="form-group">
+  <div class="checkbox"><label><input type="checkbox" name="active" value="1" checked> Активно</label></div>
+  <div class="checkbox"><label><input type="checkbox" name="deactivate_after_sale"> Деактивировать после продажи</label></div>
+</div>
+<div class="form-group hidden">
+  <select name="hidden_dep"><option value="1" selected>x</option></select>
+</div>
+<div class="form-group">
+  <label class="control-label">Способ</label>
+  <label><input type="radio" name="method" value="a"> Вручную</label>
+  <label><input type="radio" name="method" value="b" checked> Авто</label>
+</div>
+<div class="form-group">
+  <label class="control-label">Теги</label>
+  <select name="tags[]" multiple>
+    <option value="t1" selected>Один</option>
+    <option value="t2" selected>Два</option>
+    <option value="t3">Три</option>
+  </select>
+</div>
+<div class="form-group">
+  <label><input type="radio" name="empty_radio" value="x"> X</label>
+  <label><input type="radio" name="empty_radio" value="y"> Y</label>
+</div>
+<button type="submit" class="btn btn-primary">Сохранить</button>
+</form>
+</body></html>

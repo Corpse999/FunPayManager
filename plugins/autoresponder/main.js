@@ -1,0 +1,736 @@
+// Автоответчик FunPay Manager.
+//
+// Что делает (в порядке приоритета для каждого входящего сообщения):
+//   1. Системные сообщения FunPay о заказах: благодарит в чате за оплату и подтверждение,
+//      на отзыв отвечает под самим отзывом своим текстом для каждой оценки (1–5★),
+//      если вы ещё не ответили сами.
+//   2. Команда вызова продавца (например «!продавец»): отвечает покупателю и показывает уведомление.
+//   3. Если вы сами недавно писали в этот чат вручную, молчит (вы ведёте диалог).
+//   4. Собирает один ответ из частей: приветствие нового покупателя, «нет на месте», ответы по правилам.
+//
+// Защита от спама: свои и системные сообщения не обрабатываются, одно сообщение не обрабатывается дважды,
+// одинаковые ответы в чате не повторяются, есть лимит автоответов на чат и пауза после ручного ответа.
+"use strict";
+
+var DAY = 24 * 3600 * 1000;
+var STORE_CHATS = "chats";     // { "acc:chat": {a: последняя активность, g: приветствие, w: «нет на месте», r: {правило: время}} }
+var STORE_SEEDED = "seeded";   // { accountId: true } — старые чаты отмечены как известные
+var STORE_STATS = "stats";
+var STORE_HISTORY = "history";
+var STORE_NAMES = "usernames"; // { accountId: имя аккаунта на FunPay }
+var MAX_CHATS = 800;     // лимит значения в storage 256 КБ
+var KEEP_MARKS = 30 * DAY; // сколько помнить сработавшие правила и заказы
+var MAX_HISTORY = 30;
+
+// ---------- утилиты ----------
+
+function num(key, def, min, max) {
+  var v = Number(fpm.settings.get(key));
+  if (!isFinite(v)) v = def;
+  if (v < min) v = min;
+  if (v > max) v = max;
+  return v;
+}
+
+function str(key) {
+  var v = fpm.settings.get(key);
+  return v === undefined || v === null ? "" : String(v);
+}
+
+function bool(key) {
+  return fpm.settings.get(key) === true;
+}
+
+function norm(s) {
+  return String(s || "").toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+}
+
+function splitList(s) {
+  return String(s || "").split(",").map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+}
+
+function fill(tpl, vars) {
+  return String(tpl).replace(/\{(buyer|order|lot|stars)\}/g, function (_, k) { return vars[k] || ""; }).trim();
+}
+
+// Короткий стабильный id правила: кулдаун не сбрасывается, если поменять только текст ответа.
+function hashId(s) {
+  var h = 5381;
+  for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return "k" + (h >>> 0).toString(36);
+}
+
+function fmtTime(ms) {
+  var d = new Date(ms);
+  var p = function (n) { return (n < 10 ? "0" : "") + n; };
+  return p(d.getDate()) + "." + p(d.getMonth() + 1) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function isWordChar(ch) {
+  return /[a-zа-я0-9_]/.test(ch);
+}
+
+// kw совпадает с началом слова в text (оба нормализованы): «цен» найдёт «цена», но не «уценка».
+function hasWordPrefix(text, kw) {
+  var from = 0;
+  for (;;) {
+    var i = text.indexOf(kw, from);
+    if (i < 0) return false;
+    if (i === 0 || !isWordChar(text.charAt(i - 1))) return true;
+    from = i + 1;
+  }
+}
+
+function load(key, def) {
+  var v = fpm.storage.get(key);
+  return v && typeof v === "object" ? v : def;
+}
+
+// ---------- состояние ----------
+
+var chats = load(STORE_CHATS, {});
+var seeded = load(STORE_SEEDED, {});
+var names = load(STORE_NAMES, {});
+var seen = {};          // messageId -> true, защита от повторной обработки
+var seenOrder = [];
+var manualAt = {};      // chatKey -> время последнего ручного сообщения
+var botSent = {};       // chatKey -> [{t: нормализованный текст, at}] — наши недавние ответы
+var recent = {};        // chatKey -> [время автоответа] за последние 10 минут
+var seeding = {};
+var saveTimer = null;
+var lastTest = null;
+
+function chatState(key) {
+  var c = chats[key];
+  if (!c) c = chats[key] = { a: 0, g: 0, w: 0, r: {} };
+  if (!c.r) c.r = {};
+  return c;
+}
+
+function prune(limit) {
+  var now = Date.now();
+  var keys = Object.keys(chats);
+  keys.forEach(function (k) {
+    var r = chats[k].r || {};
+    Object.keys(r).forEach(function (id) { if (now - r[id] > KEEP_MARKS) delete r[id]; });
+  });
+  if (keys.length <= limit) return;
+  keys.sort(function (x, y) { return (chats[x].a || 0) - (chats[y].a || 0); });
+  for (var i = 0; i < keys.length - limit; i++) delete chats[keys[i]];
+}
+
+function saveNow() {
+  saveTimer = null;
+  var limit = MAX_CHATS;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    prune(limit);
+    try {
+      fpm.storage.set(STORE_CHATS, chats);
+      return;
+    } catch (e) {
+      if (attempt === 2) fpm.log.error("не удалось сохранить состояние чатов:", String(e));
+      limit = Math.floor(Math.min(limit, Object.keys(chats).length) / 2); // не влезло в лимит: забываем самые старые
+    }
+  }
+}
+
+function save() {
+  if (saveTimer !== null) return;
+  try {
+    saveTimer = setTimeout(saveNow, 1500);
+  } catch (e) {
+    saveNow();
+  }
+}
+
+function markSeen(acc, id) {
+  if (!id) return false;
+  var k = acc + ":" + id;
+  if (seen[k]) return true;
+  seen[k] = true;
+  seenOrder.push(k);
+  if (seenOrder.length > 1000) delete seen[seenOrder.shift()];
+  return false;
+}
+
+function bump(kind) {
+  var s = load(STORE_STATS, {});
+  s[kind] = (s[kind] || 0) + 1;
+  s.lastAt = Date.now();
+  try { fpm.storage.set(STORE_STATS, s); } catch (e) { /* статистика не критична */ }
+}
+
+function addHistory(entry) {
+  var h = fpm.storage.get(STORE_HISTORY);
+  if (!Array.isArray(h)) h = [];
+  h.unshift(entry);
+  if (h.length > MAX_HISTORY) h.length = MAX_HISTORY;
+  try { fpm.storage.set(STORE_HISTORY, h); } catch (e) { /* история не критична */ }
+}
+
+// ---------- аккаунты ----------
+
+function accountAllowed(accountId) {
+  var list = splitList(str("accounts")).map(norm);
+  if (list.length === 0) return true;
+  if (list.indexOf(norm(accountId)) >= 0) return true;
+  var accs = [];
+  try { accs = fpm.accounts.list() || []; } catch (e) { return false; }
+  for (var i = 0; i < accs.length; i++) {
+    if (accs[i].id === accountId && list.indexOf(norm(accs[i].name)) >= 0) return true;
+  }
+  return false;
+}
+
+// Отмечает все текущие чаты аккаунта как известные, чтобы не приветствовать старых покупателей.
+function seedAccount(accountId) {
+  if (seeded[accountId] || seeding[accountId] || bool("greet_old_chats")) return;
+  seeding[accountId] = true;
+  fpm.chats.list(accountId).then(function (list) {
+    var now = Date.now();
+    (list || []).forEach(function (ch) {
+      if (!ch || !ch.id) return;
+      var c = chatState(accountId + ":" + ch.id);
+      if (!c.a) c.a = now;
+    });
+    seeded[accountId] = true;
+    fpm.storage.set(STORE_SEEDED, seeded);
+    save();
+    seeding[accountId] = false;
+    fpm.log.info("известных чатов отмечено: " + (list || []).length + " (аккаунт " + accountId + ")");
+  }, function () {
+    seeding[accountId] = false; // аккаунт ещё не подключён: попробуем при следующем событии
+  });
+}
+
+// ---------- правила ----------
+
+var rulesCache = { src: null, list: [] };
+
+// Делит левую часть правила по запятым, не разрезая /регулярные выражения/ (в них запятая допустима).
+function splitKeys(left) {
+  var out = [], i = 0;
+  while (i < left.length) {
+    while (i < left.length && /[\s,]/.test(left.charAt(i))) i++;
+    if (i >= left.length) break;
+    var j;
+    if (left.charAt(i) === "/") {
+      j = i + 1;
+      while (j < left.length && left.charAt(j) !== "/") j += left.charAt(j) === "\\" ? 2 : 1;
+      j++; // закрывающий «/»
+      while (j < left.length && /[a-z]/.test(left.charAt(j))) j++;
+      if (j > left.length || (j < left.length && !/[\s,]/.test(left.charAt(j)))) {
+        j = left.indexOf(",", i); // не похоже на regex: берём до запятой как обычное слово
+        if (j < 0) j = left.length;
+      }
+    } else {
+      j = left.indexOf(",", i);
+      if (j < 0) j = left.length;
+    }
+    var tok = left.slice(i, j).trim();
+    if (tok) out.push(tok);
+    i = j;
+  }
+  return out;
+}
+
+function parseRules() {
+  var src = str("rules");
+  if (rulesCache.src === src) return rulesCache.list;
+  var list = [];
+  src.split(/\r?\n/).forEach(function (line, n) {
+    line = line.trim();
+    if (!line || line.charAt(0) === "#") return;
+    var p = line.indexOf("=>");
+    if (p < 0) {
+      fpm.log.warn("правило в строке " + (n + 1) + " без «=>», пропущено");
+      return;
+    }
+    var left = line.slice(0, p).trim();
+    var reply = line.slice(p + 2).trim().replace(/\\n/g, "\n");
+    if (!left || !reply) {
+      fpm.log.warn("правило в строке " + (n + 1) + " без слов или ответа, пропущено");
+      return;
+    }
+    var matchers = [];
+    splitKeys(left).forEach(function (k) {
+      var m = /^\/(.+)\/([a-z]*)$/.exec(k);
+      if (m) {
+        try {
+          // всегда без учёта регистра; g и y убираем, чтобы test() не зависел от lastIndex
+          matchers.push({ re: new RegExp(m[1], m[2].replace(/[gyi]/g, "") + "i") });
+        } catch (e) {
+          fpm.log.warn("строка " + (n + 1) + ": некорректное регулярное выражение " + k);
+        }
+      } else if (k.charAt(0) === "/") {
+        fpm.log.warn("строка " + (n + 1) + ": регулярное выражение без закрывающего «/»: " + k);
+      } else {
+        var w = norm(k);
+        if (w) matchers.push({ word: w });
+      }
+    });
+    if (matchers.length) list.push({ id: hashId(norm(left)), label: left, matchers: matchers, reply: reply });
+  });
+  rulesCache = { src: src, list: list };
+  return list;
+}
+
+function matchRules(text) {
+  var t = norm(text);
+  var raw = String(text || "");
+  var out = [];
+  var rules = parseRules();
+  for (var i = 0; i < rules.length; i++) {
+    var r = rules[i];
+    for (var j = 0; j < r.matchers.length; j++) {
+      var m = r.matchers[j];
+      if (m.re ? m.re.test(raw) : hasWordPrefix(t, m.word)) {
+        out.push(r);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- системные сообщения FunPay ----------
+
+var ORDER_ID = "#([A-Za-z0-9]{6,12})";
+var SYS = [
+  { kind: "paid", re: new RegExp("^(?:Покупатель|The buyer)\\s+(\\S+)\\s+(?:оплатил заказ|has paid for order)\\s+" + ORDER_ID + "\\.?\\s*([\\s\\S]*)$", "i") },
+  { kind: "confirmed", re: new RegExp("^(?:Покупатель|The buyer)\\s+(\\S+)\\s+(?:подтвердил успешное выполнение заказа|has confirmed that order)\\s+" + ORDER_ID, "i") },
+  { kind: "review", re: new RegExp("^(?:Покупатель|The buyer)\\s+(\\S+)\\s+(?:написал отзыв к заказу|has given feedback to the order)\\s+" + ORDER_ID, "i") }
+];
+// Любое другое уведомление FunPay о заказе (возврат, изменение отзыва, арбитраж и т. п.).
+var SYS_GENERIC = /^(?:Покупатель|Продавец|Администратор|The buyer|The seller|The administrator)\s+\S+\s[\s\S]*#[A-Za-z0-9]{6,12}/i;
+
+function parseSystem(text) {
+  var t = String(text || "").trim();
+  for (var i = 0; i < SYS.length; i++) {
+    var m = SYS[i].re.exec(t);
+    if (m) {
+      var lot = "";
+      if (SYS[i].kind === "paid" && m[3]) {
+        // «Лот. Имя, не забудьте потом нажать кнопку …» — хвост с напоминанием отрезаем
+        lot = m[3].replace(new RegExp("\\s*" + m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ",\\s*(?:не забудьте|do not forget)[\\s\\S]*$", "i"), "").trim();
+      }
+      return { kind: SYS[i].kind, buyer: m[1], order: m[2], lot: lot };
+    }
+  }
+  if (SYS_GENERIC.test(t)) return { kind: "other" };
+  return null;
+}
+
+// ---------- рабочие часы ----------
+
+function parseHM(s) {
+  var m = /^\s*(\d{1,2})(?::(\d{2}))?\s*$/.exec(s);
+  if (!m) return -1;
+  var h = Number(m[1]), mi = Number(m[2] || 0);
+  if (h > 24 || mi > 59) return -1;
+  return h * 60 + mi;
+}
+
+function isAway(now) {
+  var mode = str("away_mode");
+  if (mode === "always") return true;
+  if (mode !== "schedule") return false;
+  var parts = str("work_hours").split("-");
+  var from = parts.length === 2 ? parseHM(parts[0]) : -1;
+  var to = parts.length === 2 ? parseHM(parts[1]) : -1;
+  if (from < 0 || to < 0 || from === to) return false; // некорректный интервал: считаем, что на месте
+  var d = new Date(now);
+  var cur = d.getHours() * 60 + d.getMinutes();
+  var inside = from < to ? cur >= from && cur < to : cur >= from || cur < to; // поддержка «22:00-06:00»
+  return !inside;
+}
+
+// ---------- решение, что ответить ----------
+
+// plan возвращает {parts: [{kind, text, rule?}], reason} без побочных эффектов.
+// st — состояние чата; test=true — проверка из вкладки, без учёта пауз и кулдаунов.
+function plan(text, author, st, now, opts) {
+  var vars = { buyer: author };
+  var parts = [];
+
+  var callCmd = norm(str("call_cmd"));
+  if (callCmd && norm(text).indexOf(callCmd) === 0) {
+    var cr = str("call_reply");
+    return { parts: cr ? [{ kind: "call", text: fill(cr, vars) }] : [], call: true };
+  }
+  if (!opts.test && opts.manual) return { parts: [], reason: "вы недавно писали в этот чат" };
+
+  if (bool("greet_enabled") && str("greet_text") && (opts.test || opts.canGreet)) {
+    var days = num("greet_days", 14, 0, 3650);
+    if (opts.test || !st.a || now - st.a > days * DAY) {
+      parts.push({ kind: "greet", text: fill(str("greet_text"), vars) });
+    }
+  }
+
+  if (str("away_text") && isAway(now)) {
+    var awayCd = num("away_cooldown_h", 6, 0, 720) * 3600 * 1000;
+    if (opts.test || !st.w || now - st.w >= awayCd) {
+      parts.push({ kind: "away", text: fill(str("away_text"), vars) });
+    }
+  }
+
+  if (bool("rules_enabled")) {
+    var cd = num("rule_cooldown_min", 30, 0, 10080) * 60 * 1000;
+    var max = num("max_rules_per_message", 2, 1, 10);
+    var matched = matchRules(text);
+    for (var i = 0; i < matched.length && parts.filter(function (p) { return p.kind === "rule"; }).length < max; i++) {
+      var r = matched[i];
+      var last = st.r[r.id];
+      if (!opts.test && last && now - last < cd) continue;
+      parts.push({ kind: "rule", text: fill(r.reply, vars), rule: r.id, label: r.label });
+    }
+  }
+  return { parts: parts, reason: parts.length ? "" : "ни одно условие не подошло" };
+}
+
+// ---------- отправка ----------
+
+function rememberSent(key, text) {
+  var list = (botSent[key] || []).filter(function (x) { return Date.now() - x.at < 10 * 60 * 1000; });
+  list.push({ t: norm(text), at: Date.now() });
+  botSent[key] = list;
+}
+
+// Наше ли это сообщение, отправленное автоответчиком (превью FunPay может обрезать текст).
+function isBotEcho(key, text) {
+  var t = norm(text);
+  var list = botSent[key] || [];
+  for (var i = 0; i < list.length; i++) {
+    if (Date.now() - list[i].at > 10 * 60 * 1000) continue;
+    if (list[i].t === t || (t.length >= 20 && list[i].t.indexOf(t.replace(/(\.\.\.|…)$/, "")) === 0)) return true;
+  }
+  return false;
+}
+
+function underLimit(key, now) {
+  var list = (recent[key] || []).filter(function (t) { return now - t < 10 * 60 * 1000; });
+  recent[key] = list;
+  return list.length < num("chat_limit", 4, 1, 100);
+}
+
+function anyReviewTemplate() {
+  for (var s = 1; s <= 5; s++) if (str("review_" + s)) return true;
+  return false;
+}
+
+// cutChars обрезает строку до n символов, не разрывая суррогатные пары (эмодзи).
+function cutChars(s, n) {
+  var out = "", count = 0;
+  for (var i = 0; i < s.length && count < n; i++, count++) {
+    var c = s.charCodeAt(i);
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) { out += s.charAt(i) + s.charAt(i + 1); i++; } else out += s.charAt(i);
+  }
+  return out;
+}
+
+// meta.reviewOrder задан — текст публикуется ответом продавца на отзыв к этому заказу, а не в чат.
+function send(accountId, chatId, key, text, meta) {
+  var doSend = function () {
+    var op;
+    if (meta.reviewOrder) {
+      op = fpm.orders.replyReview(accountId, meta.reviewOrder, cutChars(text, 999));
+    } else {
+      rememberSent(key, text);
+      op = fpm.chats.send(accountId, chatId, text);
+    }
+    op.then(function () {
+      meta.kinds.forEach(bump);
+      addHistory({ at: Date.now(), acc: accountId, chat: chatId, buyer: meta.buyer, what: meta.kinds.join(", ") });
+      fpm.ui.refresh("main");
+    }, function (err) {
+      fpm.log.error(meta.reviewOrder
+        ? "не удалось ответить на отзыв к заказу #" + meta.reviewOrder + ":"
+        : "не удалось отправить автоответ в чат " + chatId + ":", String(err));
+      if (meta.onFail) meta.onFail();
+    });
+  };
+  var base = num("delay_sec", 3, 0, 60) * 1000;
+  var delay = base ? Math.round(base * (0.5 + Math.random())) : 0;
+  if (!delay) return doSend();
+  try {
+    setTimeout(doSend, delay);
+  } catch (e) {
+    doSend(); // кончились таймеры: отправляем без задержки
+  }
+}
+
+// ---------- обработка событий ----------
+
+function onMessage(ev) {
+  var d = ev.data || {};
+  var acc = ev.accountId;
+  if (!acc || !d.chatId || typeof d.text !== "string") return;
+  if (markSeen(acc, d.messageId)) return;
+
+  var key = acc + ":" + d.chatId;
+  var now = Date.now();
+
+  if (d.isMine) {
+    if (d.author && names[acc] !== d.author) { // своё имя на FunPay: нужно, чтобы не благодарить самих себя
+      names[acc] = String(d.author);
+      try { fpm.storage.set(STORE_NAMES, names); } catch (e) { /* не критично */ }
+    }
+    if (!isBotEcho(key, d.text)) manualAt[key] = now; // вы ответили сами
+    chatState(key).a = now;
+    save();
+    return;
+  }
+  if (!bool("enabled") || !accountAllowed(acc)) return;
+
+  var author = String(d.author || "");
+  var ignore = splitList(str("ignore_users")).map(norm);
+  // Системное ли сообщение. Если приложение знает автора (authorId > 0), это сообщение человека,
+  // и текст «Покупатель X оплатил заказ #…» от покупателя уведомлением не считается.
+  // Только для превью без истории (authorId 0, system false) распознаём уведомление по тексту.
+  var authorId = Number(d.authorId) || 0;
+  var sys = null;
+  var isSystem = false;
+  if (d.system === true) {
+    isSystem = true;
+    sys = parseSystem(d.text);
+  } else if (authorId === 0) {
+    sys = parseSystem(d.text);
+    isSystem = sys !== null || norm(author) === "funpay";
+  }
+  if (isSystem) {
+    if (sys && sys.buyer && ignore.indexOf(norm(sys.buyer)) >= 0) return;
+    handleSystem(acc, d.chatId, key, sys, now, d.system === true);
+    return;
+  }
+
+  if (author && ignore.indexOf(norm(author)) >= 0) return;
+
+  if (!seeded[acc]) seedAccount(acc);
+  var st = chatState(key);
+  var p = plan(d.text, author, st, now, {
+    manual: manualAt[key] && now - manualAt[key] < num("manual_pause_min", 30, 0, 1440) * 60 * 1000,
+    // пока старые чаты не отмечены, не приветствуем: иначе поздороваемся со всеми давними покупателями
+    canGreet: seeded[acc] || bool("greet_old_chats")
+  });
+  st.a = now;
+
+  if (p.call) {
+    fpm.ui.notify("Покупатель " + (author || "?") + " зовёт продавца (чат " + d.chatId + ")");
+    fpm.log.info("покупатель " + author + " вызвал продавца в чате " + d.chatId);
+    bump("calls");
+  }
+  if (!p.parts.length || !underLimit(key, now)) {
+    save();
+    return;
+  }
+
+  var prev = { g: st.g, w: st.w, r: {} };
+  p.parts.forEach(function (part) { if (part.kind === "rule") prev.r[part.rule] = st.r[part.rule]; });
+  var kinds = [];
+  p.parts.forEach(function (part) {
+    if (part.kind === "greet") st.g = now;
+    if (part.kind === "away") st.w = now;
+    if (part.kind === "rule") st.r[part.rule] = now;
+    if (kinds.indexOf(part.kind) < 0) kinds.push(part.kind);
+  });
+  recent[key].push(now);
+  save();
+
+  var text = p.parts.map(function (x) { return x.text; }).filter(function (x) { return x; }).join("\n\n");
+  if (text.length > 5000) text = text.slice(0, 5000);
+  send(acc, d.chatId, key, text, { kinds: kinds, buyer: author, onFail: function () {
+    // ответ не доставлен: снимаем отметки, чтобы следующий вопрос покупателя получил ответ
+    var cs = chatState(key);
+    cs.g = prev.g;
+    cs.w = prev.w;
+    Object.keys(prev.r).forEach(function (id) {
+      if (prev.r[id]) cs.r[id] = prev.r[id]; else delete cs.r[id];
+    });
+    save();
+  } });
+}
+
+// confirmed — уведомление подтверждено историей чата (system: true). Текст превью без истории
+// покупатель может набрать сам, поэтому на него не отвечаем под отзывом: это публичное действие
+// над заказом из текста, а не сообщение в чат самого покупателя.
+function handleSystem(acc, chatId, key, sys, now, confirmed) {
+  if (!sys || sys.kind === "other") return;
+  if (sys.kind === "review" && !confirmed) {
+    fpm.log.warn("уведомление об отзыве к заказу #" + sys.order + " не подтверждено историей чата, ответ не опубликован; ответьте вручную");
+    return;
+  }
+  var tpl = sys.kind === "review" ? (anyReviewTemplate() ? "-" : "") : str({ paid: "order_paid_text", confirmed: "order_confirmed_text" }[sys.kind]);
+  if (!tpl) return;
+  // Если покупатель — это мы (покупка с этого аккаунта), благодарить некого.
+  if (names[acc] && norm(names[acc]) === norm(sys.buyer)) return;
+  // Один заказ — одно сообщение каждого вида, даже если уведомление пришло повторно.
+  var st = chatState(key);
+  var orderKey = "order:" + sys.kind + ":" + sys.order;
+  if (st.r[orderKey]) return;
+  st.r[orderKey] = now; // ставим сразу: повторное уведомление, пришедшее во время проверки, не ответит дважды
+  st.a = now;
+  saveNow();
+  var unmark = function () {
+    delete chatState(key).r[orderKey];
+    saveNow();
+  };
+  // Покупатель из уведомления должен быть собеседником в этом чате. Иначе покупатель — мы сами
+  // (заказ сделан с этого аккаунта), и благодарить некого.
+  fpm.chats.list(acc).then(function (list) {
+    var ch = null;
+    (list || []).forEach(function (c) { if (c && c.id === chatId) ch = c; });
+    if (!ch || !ch.name) {
+      fpm.log.warn("чат " + chatId + " не найден в списке чатов, ответ на уведомление о заказе #" + sys.order + " не отправлен");
+      unmark();
+      return;
+    }
+    if (norm(ch.name) !== norm(sys.buyer)) return;
+    if (!underLimit(key, Date.now())) {
+      unmark();
+      return;
+    }
+    recent[key].push(Date.now());
+    var meta = { kinds: [sys.kind], buyer: sys.buyer, onFail: unmark };
+    if (sys.kind !== "review") {
+      send(acc, chatId, key, fill(tpl, sys), meta);
+      return;
+    }
+    // Отзыв: смотрим оценку на странице заказа, берём шаблон этой оценки и не трогаем уже написанный вами ответ.
+    meta.reviewOrder = sys.order;
+    fpm.orders.review(acc, sys.order).then(function (r) {
+      if (!r || !r.exists) {
+        fpm.log.warn("отзыв к заказу #" + sys.order + " не найден на странице заказа, ответ не опубликован");
+        unmark();
+        return;
+      }
+      if (r.hasReply) {
+        fpm.log.info("у отзыва к заказу #" + sys.order + " уже есть ответ продавца, не заменяем");
+        return;
+      }
+      var stars = Number(r.stars);
+      var rtpl = stars >= 1 && stars <= 5 ? str("review_" + stars) : "";
+      if (!rtpl) {
+        fpm.log.info("отзыв к заказу #" + sys.order + ": " + r.stars + "★, для этой оценки ответ не задан");
+        return;
+      }
+      send(acc, chatId, key, fill(rtpl, { buyer: sys.buyer, order: sys.order, stars: String(stars), lot: String(r.lot || "") }), meta);
+    }, function (err) {
+      unmark(); // попробуем снова, если уведомление придёт ещё раз
+      fpm.log.warn("не удалось прочитать отзыв к заказу #" + sys.order + ": " + String(err));
+    });
+  }, function (err) {
+    unmark(); // попробуем снова, если уведомление придёт ещё раз
+    fpm.log.warn("не удалось проверить чат " + chatId + " для заказа #" + sys.order + ": " + String(err));
+  });
+}
+
+fpm.on("message", function (ev) {
+  try {
+    onMessage(ev);
+  } catch (e) {
+    fpm.log.error("ошибка обработки сообщения:", String(e && e.stack || e));
+  }
+});
+
+fpm.on("account_status", function (ev) {
+  var d = ev.data || {};
+  if (d.username && names[ev.accountId] !== d.username) {
+    names[ev.accountId] = d.username;
+    fpm.storage.set(STORE_NAMES, names);
+  }
+  if (d.state === "online" && bool("enabled") && accountAllowed(ev.accountId)) seedAccount(ev.accountId);
+});
+
+fpm.onSettingsChanged(function () {
+  rulesCache.src = null;
+  var n = parseRules().length;
+  fpm.log.info("настройки обновлены, правил: " + n);
+  fpm.ui.refresh("main");
+});
+
+// ---------- вкладка ----------
+
+var KIND_LABEL = { greet: "Приветствия", rule: "Ответы по правилам", away: "«Нет на месте»", call: "Ответы на вызов", calls: "Вызовы продавца", paid: "После оплаты", confirmed: "После подтверждения", review: "Ответы на отзывы" };
+
+fpm.ui.registerTab({
+  id: "main",
+  title: "Автоответчик",
+  render: function () {
+    var s = load(STORE_STATS, {});
+    var statRows = Object.keys(KIND_LABEL).map(function (k) { return [KIND_LABEL[k], s[k] || 0]; });
+    var h = fpm.storage.get(STORE_HISTORY);
+    if (!Array.isArray(h)) h = [];
+    var histRows = h.map(function (x) {
+      return [typeof x.at === "number" ? fmtTime(x.at) : "", x.buyer || "", String(x.chat), String(x.what || "").split(", ").map(function (k) { return KIND_LABEL[k] || k; }).join(", ")];
+    });
+    var status = bool("enabled") ? "Включён" : "Выключен в настройках";
+    if (bool("enabled") && isAway(Date.now())) status += ", сейчас режим «нет на месте»";
+
+    var children = [
+      { type: "heading", text: "Автоответчик" },
+      { type: "text", text: "Статус: " + status + ". Правил: " + parseRules().length + "." },
+      { type: "heading", level: 3, text: "Проверка" },
+      { type: "textarea", id: "test_text", label: "Сообщение покупателя", value: lastTest ? lastTest.input : "", placeholder: "Например: здравствуйте, сколько стоит и когда выдадите?" },
+      { type: "button", id: "test", label: "Что ответит автоответчик" }
+    ];
+    if (lastTest) {
+      if (lastTest.parts.length) {
+        children.push({ type: "table", columns: ["Часть ответа", "Текст"], rows: lastTest.parts.map(function (p) {
+          return [p.kind === "rule" ? "Правило: " + p.label : (KIND_LABEL[p.kind] || p.kind) + (p.kind === "review" && p.label ? ", " + p.label : ""), p.text];
+        }) });
+      } else {
+        children.push({ type: "text", text: "Ответа не будет: " + (lastTest.reason || "ни одно условие не подошло") + "." });
+      }
+    }
+    children.push(
+      { type: "heading", level: 3, text: "Статистика" },
+      { type: "table", columns: ["Что", "Сколько"], rows: statRows },
+      { type: "text", text: typeof s.lastAt === "number" ? "Последний ответ: " + fmtTime(s.lastAt) : "Ещё не отвечал" },
+      { type: "heading", level: 3, text: "Последние ответы" },
+      histRows.length ? { type: "table", columns: ["Время", "Покупатель", "Чат", "Что отправлено"], rows: histRows } : { type: "text", text: "Пока пусто" },
+      { type: "button", id: "reset", label: "Сбросить статистику" }
+    );
+    return { type: "column", children: children };
+  }
+});
+
+fpm.ui.onAction(function (a) {
+  if (a.tabId !== "main") return;
+  if (a.actionId === "test") {
+    var input = String((a.values && a.values.test_text) || "");
+    var sys = parseSystem(input);
+    if (sys && sys.kind !== "other") {
+      var parts = [];
+      if (sys.kind === "review") {
+        // оценку бот узнает со страницы заказа, поэтому показываем ответ для каждой оценки
+        for (var s = 5; s >= 1; s--) {
+          var rt = str("review_" + s);
+          parts.push({ kind: "review", label: s + "★", text: rt ? fill(rt, { buyer: sys.buyer, order: sys.order, stars: String(s), lot: "Название товара" }) : "(не отвечать)" });
+        }
+        if (!anyReviewTemplate()) parts = [];
+      } else {
+        var tpl = str({ paid: "order_paid_text", confirmed: "order_confirmed_text" }[sys.kind]);
+        if (tpl) parts.push({ kind: sys.kind, text: fill(tpl, sys) });
+      }
+      lastTest = { input: input, parts: parts, reason: sys.kind === "review" ? "ответы на отзывы не заданы" : "шаблон для этого уведомления пустой" };
+    } else if (sys) {
+      lastTest = { input: input, parts: [], reason: "это системное уведомление FunPay, на него автоответчик не отвечает" };
+    } else {
+      var p = plan(input, "Покупатель", { a: 0, g: 0, w: 0, r: {} }, Date.now(), { test: true });
+      lastTest = { input: input, parts: p.parts, reason: p.reason };
+    }
+    fpm.ui.refresh("main");
+  } else if (a.actionId === "reset") {
+    fpm.storage.set(STORE_STATS, {});
+    fpm.storage.set(STORE_HISTORY, []);
+    fpm.ui.refresh("main");
+    fpm.ui.notify("Статистика автоответчика сброшена");
+  }
+});
+
+// При запуске отмечаем старые чаты подключённых аккаунтов (у неподключённых — при выходе в онлайн).
+try {
+  fpm.accounts.list().forEach(function (acc) { if (acc.enabled && accountAllowed(acc.id)) seedAccount(acc.id); });
+} catch (e) { /* аккаунты недоступны: отметим позже */ }
+
+fpm.log.info("автоответчик загружен, правил: " + parseRules().length);

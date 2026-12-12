@@ -1,0 +1,11 @@
+# Сборка образа ноды из исходников этого репозитория вместо скачивания из GHCR:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  node:
+    image: funpay-manager-node:latest
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
