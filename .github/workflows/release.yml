@@ -31,6 +31,8 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Тесты
+        env:
+          CGO_ENABLED: "0" # как в Dockerfile
         run: |
           go vet ./...
           go test ./...

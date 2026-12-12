@@ -16,6 +16,10 @@ jobs:
   node:
     name: Нода и общий код (Linux)
     runs-on: ubuntu-latest
+    env:
+      # Как в Dockerfile: нода собирается без cgo. С cgo потоки создаёт libc, и поведение
+      # процессов плагинов у лимита памяти отличается от рабочего бинарника.
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
