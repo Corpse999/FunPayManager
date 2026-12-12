@@ -335,17 +335,20 @@ export function ServersView() {
       {app.servers.length === 0 ? (
         <Empty>Серверов пока нет. Добавьте сервер и установите на него ноду.</Empty>
       ) : (
-        <table className="table">
+        <div className="table-scroll">
+        <table className="table servers-table">
           <thead>
             <tr><th>Сервер</th><th>Адрес</th><th>Версия</th><th>Аккаунтов</th><th>Последняя связь</th><th /></tr>
           </thead>
           <tbody>
             {app.servers.map(s => (
               <tr key={s.id}>
-                <td>
-                  <span className={'dot ' + s.state} title={SERVER_STATE_LABEL[s.state] ?? s.state} /> {s.name}
-                  <div className="muted small">{SERVER_STATE_LABEL[s.state] ?? s.state}</div>
-                  {s.error && s.state !== 'online' && <div className="muted small wrap">{s.error}</div>}
+                <td className="server-cell">
+                  <div className="nowrap">
+                    <span className={'dot ' + s.state} title={SERVER_STATE_LABEL[s.state] ?? s.state} /> {s.name}
+                  </div>
+                  <div className="muted small nowrap">{SERVER_STATE_LABEL[s.state] ?? s.state}</div>
+                  {s.error && s.state !== 'online' && <div className="muted small server-error" title={s.error}>{s.error}</div>}
                 </td>
                 <td><code>{s.address}</code></td>
                 <td>{s.version || '—'}</td>
@@ -360,6 +363,7 @@ export function ServersView() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       {editing && (
         <ServerForm

@@ -107,6 +107,14 @@ select { width: auto; min-width: 140px; }
 .table td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .table tr.inactive td { opacity: .6; }
 .accounts-table th, .accounts-table td { text-align: center; vertical-align: middle; }
+.table-scroll { overflow-x: auto; }
+.servers-table th, .servers-table td { text-align: center; vertical-align: middle; }
+.servers-table th { white-space: nowrap; }
+.servers-table .server-cell { min-width: 150px; }
+.servers-table .server-error {
+  max-width: 260px; margin: 2px auto 0; overflow: hidden; word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
 .log .lvl-error td { color: var(--error-text); } .log .lvl-warn td { color: var(--warn); }
 .lot-group { margin-bottom: 22px; }
 .lot-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
