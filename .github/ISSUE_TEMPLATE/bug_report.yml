@@ -1,0 +1,55 @@
+name: Сообщить об ошибке
+description: Что-то работает не так, как описано в документации
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что сообщаете об ошибке! Перед отправкой проверьте раздел «Диагностика» в docs/deployment.md.
+
+        **Никогда не прикладывайте содержимое `.env`, SECRET_KEY (строка, начинающаяся с `eyJ`), конфигурацию установки и `golden_key`.**
+        Уязвимости не публикуйте здесь — см. SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Версия панели и ноды
+      description: Версия ноды видна в списке серверов панели
+      placeholder: "панель 0.1.0, нода 0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Где ошибка
+      options:
+        - Панель
+        - Нода / установка на сервер
+        - Плагины
+        - Документация
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Что вы делали, что ожидали и что получили вместо этого
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. ...
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи
+      description: "Вывод `cd /opt/funpay-node && docker compose ps && docker compose logs --tail 50`. Проверьте, что в нём нет секретов."
+      render: shell
+  - type: input
+    id: env
+    attributes:
+      label: Окружение
+      placeholder: "Windows 11; Ubuntu 24.04, Docker 27.3"
