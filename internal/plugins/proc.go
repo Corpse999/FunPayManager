@@ -289,7 +289,7 @@ func (p *proc) writeLoop(w io.WriteCloser) {
 func (p *proc) stderrLoop(r io.Reader) {
 	_ = readLines(r, maxStderrLineLen*4, func(line []byte) error {
 		s := string(line)
-		if strings.Contains(s, "out of memory") || strings.Contains(s, "VirtualAlloc") {
+		if isOOMLine(s) {
 			p.sawOOM.Store(true)
 		}
 		if strings.HasPrefix(s, "fatal error:") || strings.HasPrefix(s, "panic:") {
@@ -317,6 +317,16 @@ func (p *proc) stderrLoop(r io.Reader) {
 	_, _ = io.Copy(io.Discard, r)
 }
 
+// isOOMLine распознаёт в stderr процесса-хоста признаки нехватки памяти: маркер самопроверки,
+// «fatal error: runtime: out of memory», отказ ОС в памяти под поток или стек (ENOMEM, errno=12 —
+// так срабатывает RLIMIT_DATA, когда рантайм Go не может создать поток), отказ libc в создании потока
+// в сборке с cgo и VirtualAlloc на Windows.
+func isOOMLine(s string) bool {
+	return strings.Contains(s, "out of memory") || strings.Contains(s, "VirtualAlloc") ||
+		strings.Contains(s, "errno=12") || strings.Contains(s, "cannot allocate memory") ||
+		strings.Contains(s, "pthread_create failed")
+}
+
 func (p *proc) readLoop(r io.Reader) {
 	err := readLines(r, maxLine, func(line []byte) error {
 		m, err := decodeMsg(line)
@@ -325,7 +335,9 @@ func (p *proc) readLoop(r io.Reader) {
 		}
 		return p.route(m)
 	})
-	if err != nil && !errors.Is(err, io.EOF) && p.alive() && !p.stopping.Load() {
+	// os.ErrClosed: процесс уже завершился и cmd.Wait закрыл канал раньше, чем мы дочитали, — это не нарушение
+	// протокола; причину завершения определит finish.
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && p.alive() && !p.stopping.Load() {
 		// битый JSON или слишком длинная строка — ребёнок не доверен
 		p.m.logPlugin(p.man.ID, "error", "нарушение протокола, процесс плагина остановлен: "+err.Error())
 		p.kill("нарушение протокола IPC")

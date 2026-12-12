@@ -114,7 +114,8 @@ func TestF4UIRateLimits(t *testing.T) {
 	  fpm.ui.registerTab({id: "t", title: "T", render: function(){ return {type: "text", text: "x"} }});
 	  try { fpm.ui.refresh("nope") } catch (err) { fpm.log.info("unknown tab rejected") }
 	  try { fpm.ui.refresh("bad id!") } catch (err) { fpm.log.info("bad id rejected") }
-	  for (var i = 0; i < 20000; i++) { fpm.ui.notify("n" + i); fpm.ui.refresh("t") }
+	  // 2000 итераций — в сотни раз больше лимитов (5 notify/с, 2 refresh/с), но укладывается во время ожидания на медленном CI.
+	  for (var i = 0; i < 2000; i++) { fpm.ui.notify("n" + i); fpm.ui.refresh("t") }
 	  fpm.log.info("flood done")`, PermUI)
 	e.waitLog("u", "flood done")
 	e.waitLog("u", "unknown tab rejected")

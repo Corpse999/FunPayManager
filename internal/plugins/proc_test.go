@@ -473,3 +473,23 @@ func TestFastAllocationHitsHardLimit(t *testing.T) {
 	}
 	t.Fatalf("причина «превышен лимит памяти» не получена: %+v; журнал: %v", e.mgr.List(), e.logs("fast"))
 }
+
+func TestIsOOMLine(t *testing.T) {
+	for _, s := range []string{
+		memOOMMarker,
+		"fatal error: runtime: out of memory",
+		"runtime: failed to create new OS thread (have 7 already; errno=12)",
+		"runtime: mmap: cannot allocate memory",
+		"runtime/cgo: pthread_create failed: Resource temporarily unavailable",
+		"VirtualAlloc of 1048576 bytes failed with errno=1455",
+	} {
+		if !isOOMLine(s) {
+			t.Errorf("не распознано как нехватка памяти: %q", s)
+		}
+	}
+	for _, s := range []string{"fatal error: concurrent map writes", "panic: boom", "warn: something"} {
+		if isOOMLine(s) {
+			t.Errorf("ложное срабатывание: %q", s)
+		}
+	}
+}
