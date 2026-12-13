@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react'
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
 import {Confirm, Empty, Field, Modal} from './ui'
@@ -159,10 +159,13 @@ let rememberedServer = ''
 export function PluginsView(props: {onChanged: () => void}) {
   const app = useApp()
   const [serverId, setServerIdState] = useState(rememberedServer)
-  const [list, setList] = useState<PluginInfo[] | null>(null)
+  // Список, модальные окна и действия привязаны к серверу, с которого получены данные:
+  // ответ, пришедший после переключения сервера, отбрасывается, а кнопки бьют только в его сервер.
+  const [loaded, setLoaded] = useState<{sid: string, list: PluginInfo[]} | null>(null)
   const [error, setError] = useState('')
-  const [settings, setSettings] = useState<PluginInfo | null>(null)
-  const [deleting, setDeleting] = useState<PluginInfo | null>(null)
+  const [settings, setSettings] = useState<{sid: string, plugin: PluginInfo} | null>(null)
+  const [deleting, setDeleting] = useState<{sid: string, plugin: PluginInfo} | null>(null)
+  const reqSeq = useRef(0)
   const [busy, setBusy] = useState(false)
 
   const current = app.servers.find(s => s.id === serverId) ?? app.servers.find(s => s.state === 'online') ?? app.servers[0]
@@ -174,23 +177,29 @@ export function PluginsView(props: {onChanged: () => void}) {
   }
 
   const load = useCallback(async () => {
+    const seq = ++reqSeq.current
     if (!sid || !online) {
-      setList(null)
+      setLoaded(null)
       return
     }
     try {
-      setList(await api.listPlugins(sid))
+      const list = await api.listPlugins(sid)
+      if (seq !== reqSeq.current) return // пока ждали ответ, сервер сменился или запрошен новый список
+      setLoaded({sid, list})
       setError('')
     } catch (e) {
+      if (seq !== reqSeq.current) return
       setError(errMsg(e))
     }
   }, [sid, online])
 
   useEffect(() => {
-    setList(null)
+    setLoaded(null)
     setError('')
     load()
   }, [load])
+
+  const list = loaded && loaded.sid === sid ? loaded.list : null
 
   async function run(fn: () => Promise<unknown>, ok?: string) {
     try {
@@ -208,7 +217,7 @@ export function PluginsView(props: {onChanged: () => void}) {
       const p = await api.installPlugin(sid)
       if (!p) return
       const nm = p.name || p.id
-      if (p.needs_reapproval) app.toast('success', `Плагин «${nm}» обновлён. Права изменились: проверьте их и включите плагин заново.`)
+      if (p.needs_reapproval) app.toast('success', `Плагин «${nm}» обновлён. Проверьте автора и права и включите плагин заново: подлинность обновления не подтверждается подписью.`)
       else if (p.running) app.toast('success', `Плагин «${nm}» установлен и уже запущен (обновление ранее включённого плагина).`)
       else if (p.enabled) app.toast('success', `Плагин «${nm}» установлен. Он включён, но пока не запущен.`)
       else app.toast('success', `Плагин «${nm}» установлен. Он выключен: проверьте права и включите его вручную.`)
@@ -223,7 +232,7 @@ export function PluginsView(props: {onChanged: () => void}) {
     if (!deleting) return
     setBusy(true)
     try {
-      await api.deletePlugin(sid, deleting.id)
+      await api.deletePlugin(deleting.sid, deleting.plugin.id)
       app.toast('success', 'Плагин удалён')
       setDeleting(null)
     } catch (e) {
@@ -264,7 +273,8 @@ export function PluginsView(props: {onChanged: () => void}) {
       </div>
       <p className="muted small">
         Плагин — сторонний код, он выполняется на выбранном сервере. Включайте только те, которым доверяете, и проверяйте права.
-        Новый плагин остаётся выключенным, пока вы не включите его вручную; обновление уже включённого плагина с прежними правами запускается сразу.
+        Новый плагин остаётся выключенным, пока вы не включите его вручную. Обновлённый плагин тоже нужно включить заново:
+        автор в manifest ничем не подтверждён, поэтому устанавливайте обновления только из источника, которому доверяете, — новая версия получит данные прежней.
         Ограничения установки из папки: до 200 файлов и 5 МБ; в именах только латиница, цифры, «.», «_», «-»; скрытые файлы и папки пропускаются.
       </p>
       {!online && (
@@ -272,7 +282,7 @@ export function PluginsView(props: {onChanged: () => void}) {
       )}
       {online && error && <div className="error-box">{error}</div>}
       {online && list && list.length === 0 && <Empty>На этом сервере плагинов нет. Нажмите «Установить плагин…» и выберите папку плагина.</Empty>}
-      {online && list?.map(p => (
+      {online && loaded && list?.map(p => (
         <div key={p.id} className="card plugin">
           <div className="plugin-head">
             <div>
@@ -282,19 +292,19 @@ export function PluginsView(props: {onChanged: () => void}) {
             </div>
             <div className="toolbar">
               {p.enabled ? (
-                <button className="btn" onClick={() => run(() => api.disablePlugin(sid, p.id))}>Выключить</button>
+                <button className="btn" onClick={() => run(() => api.disablePlugin(loaded.sid, p.id))}>Выключить</button>
               ) : (
-                <button className="btn primary" disabled={!!p.error && !p.name} onClick={() => run(() => api.enablePlugin(sid, p.id))}>Включить</button>
+                <button className="btn primary" disabled={!!p.error && !p.name} onClick={() => run(() => api.enablePlugin(loaded.sid, p.id))}>Включить</button>
               )}
-              <button className="btn" onClick={() => run(() => api.reloadPlugin(sid, p.id), 'Плагин перезагружен')}>Перезагрузить</button>
-              <button className="btn" onClick={() => setSettings(p)}>Настройки</button>
-              <button className="btn danger" onClick={() => setDeleting(p)}>Удалить</button>
+              <button className="btn" onClick={() => run(() => api.reloadPlugin(loaded.sid, p.id), 'Плагин перезагружен')}>Перезагрузить</button>
+              <button className="btn" onClick={() => setSettings({sid: loaded.sid, plugin: p})}>Настройки</button>
+              <button className="btn danger" onClick={() => setDeleting({sid: loaded.sid, plugin: p})}>Удалить</button>
             </div>
           </div>
           {p.description && <p>{p.description}</p>}
           {p.error && <div className="error-box">Ошибка: {p.error}</div>}
           {p.needs_reapproval && (
-            <div className="error-box">Права плагина изменились. Проверьте список прав ниже и включите плагин заново, чтобы подтвердить их.</div>
+            <div className="error-box">Плагин обновлён или его права изменились. Проверьте автора и список прав ниже и включите плагин заново, чтобы подтвердить их.</div>
           )}
           {(p.permissions ?? []).length > 0 && (
             <div className="perms">
@@ -312,11 +322,11 @@ export function PluginsView(props: {onChanged: () => void}) {
           )}
         </div>
       ))}
-      {settings && <SettingsModal serverId={sid} plugin={settings} onClose={() => setSettings(null)} onSaved={() => setSettings(null)} />}
+      {settings && <SettingsModal serverId={settings.sid} plugin={settings.plugin} onClose={() => setSettings(null)} onSaved={() => setSettings(null)} />}
       {deleting && (
         <Confirm
           title="Удалить плагин?"
-          text={`Плагин «${deleting.name || deleting.id}» будет удалён с сервера «${current?.name}» вместе с его настройками и сохранёнными данными безвозвратно.`}
+          text={`Плагин «${deleting.plugin.name || deleting.plugin.id}» будет удалён с сервера «${app.servers.find(s => s.id === deleting.sid)?.name ?? deleting.sid}» вместе с его настройками и сохранёнными данными безвозвратно.`}
           busy={busy}
           onOk={remove}
           onCancel={() => setDeleting(null)}

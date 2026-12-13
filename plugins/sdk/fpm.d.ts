@@ -238,7 +238,7 @@ interface Fpm {
     fetch(url: string, options?: FpmFetchOptions): Promise<FpmResponse>;
   };
 
-  /** Право `fs`. Только внутри папки `data/` плагина, файлы до 5 МБ. */
+  /** Право `fs`. Только внутри папки `data/` плагина, файлы до 5 МБ, папка `data/` до 50 МБ и 2000 файлов и папок. */
   readonly fs: {
     read(path: string): string;
     write(path: string, text: string): void;

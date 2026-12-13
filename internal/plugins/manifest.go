@@ -241,6 +241,10 @@ func coerceSetting(f SettingField, v any) (any, error) {
 		if len(s) > 10000 {
 			return nil, errors.New("слишком длинное значение")
 		}
+		// короткий секрет не вырезается из журнала и ошибок (см. minSecretLen), поэтому не принимается
+		if f.Type == "secret" && s != "" && len(s) < minSecretLen {
+			return nil, fmt.Errorf("секрет слишком короткий: нужно не меньше %d байт", minSecretLen)
+		}
 		return s, nil
 	case "number":
 		switch n := v.(type) {

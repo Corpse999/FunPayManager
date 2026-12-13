@@ -37,7 +37,9 @@ func TestInstallNewThenEnable(t *testing.T) {
 	}
 }
 
-func TestInstallReplaceKeepsApprovalWhenPermsSame(t *testing.T) {
+// Автор в manifest ничем не подтверждён, поэтому обновление (даже с теми же автором и правами)
+// не запускается с прежним утверждением: новую версию пользователь включает сам.
+func TestInstallReplaceRequiresReapproval(t *testing.T) {
 	e := newEnv(t, time.Second)
 	e.install("rep", `fpm.log.info("v1")`)
 	e.waitLog("rep", "v1")
@@ -46,13 +48,20 @@ func TestInstallReplaceKeepsApprovalWhenPermsSame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.Enabled || !info.Running || info.NeedsReapproval {
-		t.Fatalf("плагин должен запуститься заново: %+v", info)
+	if info.Enabled || info.Running || !info.NeedsReapproval || info.Error != updateText {
+		t.Fatalf("обновление не должно запускаться без подтверждения: %+v", info)
 	}
 	select {
 	case <-old.done:
 	default:
 		t.Fatal("старый процесс не остановлен")
+	}
+	// после перезапуска менеджера (пересканирования) требование подтверждения сохраняется
+	if pi := e.mgr.ReloadAll(); len(pi) != 1 || pi[0].Enabled || pi[0].Running || !pi[0].NeedsReapproval {
+		t.Fatalf("после пересканирования: %+v", pi)
+	}
+	if err := e.mgr.Enable("rep"); err != nil {
+		t.Fatal(err)
 	}
 	e.waitLog("rep", "v2")
 }
@@ -212,6 +221,9 @@ func TestInstallConcurrentWithScanAndReload(t *testing.T) {
 	}
 	<-done
 	e.mgr.Scan()
+	if err := e.mgr.Enable("race"); err != nil { // обновление требует подтверждения
+		t.Fatal(err)
+	}
 	pi := e.mgr.List()
 	if len(pi) != 1 || !pi[0].Running {
 		t.Fatalf("%+v", pi)

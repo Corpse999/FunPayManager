@@ -64,8 +64,9 @@ type Account struct {
 	ServerName   string `json:"server_name"`
 }
 
-// AccountInput — форма аккаунта. ServerID обязателен при добавлении; при изменении
-// игнорируется (сервер определяется по ID аккаунта).
+// AccountInput — форма аккаунта. ServerID обязателен: при добавлении это сервер нового аккаунта,
+// при изменении — сервер, для которого открыта форма; если маршрут аккаунта ведёт на другой сервер,
+// изменение отклоняется (введённые golden_key и пароль прокси не уходят чужой ноде).
 type AccountInput struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`

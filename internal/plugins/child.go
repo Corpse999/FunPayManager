@@ -30,6 +30,10 @@ type rtEnv struct {
 	allowIP func(net.IP) bool
 	tlsConf *tls.Config
 
+	// redactFn маскирует значения secret-настроек в любом тексте, уходящем родителю
+	// (журнал, тексты ошибок); задаётся до запуска кода плагина.
+	redactFn func(string) string
+
 	trMu   sync.Mutex
 	httpTr *http.Transport
 }
@@ -41,7 +45,14 @@ func (e *rtEnv) rpc(method string, params any) (json.RawMessage, error) {
 func (e *rtEnv) notify(method string, params any) { e.notifyFn(method, params) }
 
 func (e *rtEnv) log(_ string, level, msg string) {
-	e.notify("log", map[string]string{"level": level, "msg": msg})
+	e.notify("log", map[string]string{"level": level, "msg": e.redact(msg)})
+}
+
+func (e *rtEnv) redact(s string) string {
+	if e.redactFn == nil {
+		return s
+	}
+	return e.redactFn(s)
 }
 
 // MaybeRunHost: если процесс запущен с флагом HostFlag, выполняет цикл хоста плагина и
@@ -206,10 +217,12 @@ func (h *hostChild) handle(m msg) error {
 		}
 		rt := newRuntime(h.env, im.Manifest, im.Root)
 		rt.settings = im.Settings
+		rt.refreshSecrets()
+		h.env.redactFn = rt.redact
 		h.rt = rt
 		go func() {
 			if err := rt.start(); err != nil {
-				h.send(msg{Re: m.ID, E: err.Error()})
+				h.send(msg{Re: m.ID, E: rt.redact(err.Error())})
 				time.Sleep(100 * time.Millisecond)
 				os.Exit(0)
 			}
@@ -237,7 +250,7 @@ func (h *hostChild) handle(m msg) error {
 		go func() {
 			js, err := h.rt.renderTab(a.TabID)
 			if err != nil {
-				h.send(msg{Re: m.ID, E: err.Error()})
+				h.send(msg{Re: m.ID, E: h.rt.redact(err.Error())})
 				return
 			}
 			h.send(msg{Re: m.ID, P: json.RawMessage(js)})
@@ -251,7 +264,7 @@ func (h *hostChild) handle(m msg) error {
 		_ = json.Unmarshal(m.P, &a)
 		go func() {
 			if err := h.rt.tabAction(m.P); err != nil {
-				h.send(msg{Re: m.ID, E: err.Error()})
+				h.send(msg{Re: m.ID, E: h.rt.redact(err.Error())})
 				return
 			}
 			h.send(msg{Re: m.ID})

@@ -165,6 +165,11 @@ func (c *connector) knows(accountID string) bool {
 	return false
 }
 
+// owns: аккаунт есть в списке этого сервера и маршрут ведёт именно сюда (не заявлен другим сервером).
+func (c *connector) owns(accountID string) bool {
+	return c.knows(accountID) && c.s.routedTo(accountID, c.id)
+}
+
 func (c *connector) cachedAccounts() []accounts.Public {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -225,6 +230,9 @@ func (c *connector) goOffline(err error) {
 	c.p.emit("server:status", info)
 	if prev != StateOffline {
 		for _, id := range ids {
+			if !c.owns(id) { // аккаунт, заявленный и другим сервером, этот сервер не «гасит»
+				continue
+			}
 			c.p.emit("fp:account_status", core.AccountStatus{AccountID: id, State: StateOfflineAccount,
 				Error: "Сервер «" + name + "» недоступен"})
 		}
@@ -358,7 +366,7 @@ func (c *connector) refreshAccounts(ctx context.Context, emitStatuses bool) erro
 		return err
 	}
 	for _, st := range sts {
-		if c.knows(st.AccountID) {
+		if c.owns(st.AccountID) {
 			c.p.emit("fp:account_status", st)
 		}
 	}
@@ -643,7 +651,7 @@ func (c *connector) accountKnown(id string) bool {
 		return false
 	}
 	if c.knows(id) {
-		return true
+		return c.s.routedTo(id, c.id) // заявлен и другим сервером — события не принимаются ни от кого
 	}
 	c.mu.Lock()
 	recent := time.Since(c.lastRefresh) < minRefreshGap

@@ -63,8 +63,9 @@ type session struct {
 	mmu sync.Mutex // сериализует переносы аккаунтов
 
 	rmu    sync.Mutex
-	routes map[string]string     // accountID -> serverID
-	owner  map[string]*connector // serverID -> текущий коннектор (только он меняет маршруты)
+	routes map[string]string              // accountID -> serverID (только аккаунты, которые заявил ровно один сервер)
+	claims map[string]map[string]struct{} // accountID -> серверы, заявившие этот аккаунт
+	owner  map[string]*connector          // serverID -> текущий коннектор (только он меняет маршруты)
 }
 
 // New создаёт панель. Ничего не открывает до Unlock/CreateVault.
@@ -162,7 +163,7 @@ func (p *Panel) start(v *vault.Vault) error {
 		return wrapErr(err)
 	}
 	s := &session{vault: v, accs: accounts.New(v), st: st, records: recs,
-		conns: map[string]*connector{}, routes: map[string]string{}, owner: map[string]*connector{}}
+		conns: map[string]*connector{}, routes: map[string]string{}, claims: map[string]map[string]struct{}{}, owner: map[string]*connector{}}
 	s.smu.Lock()
 	for _, r := range recs {
 		s.conns[r.ID] = p.newConnector(s, r)

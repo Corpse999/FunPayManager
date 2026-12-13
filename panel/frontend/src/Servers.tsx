@@ -93,8 +93,13 @@ function SecretPanel(props: {secret: ServerSecret; onClose: () => void}) {
       <ol className="steps">
         <li>Установите Docker и Docker Compose на сервере.</li>
         {buildStep}
-        <li>Создайте папку <code>/opt/funpay-node</code> и положите в неё файлы <code>.env</code> и <code>docker-compose.yml</code> ниже.</li>
-        <li>Выполните в этой папке: <code>chmod 600 .env &amp;&amp; docker compose up -d</code></li>
+        <li>
+          <b>До</b> вставки ключа создайте закрытую папку и пустой <code>.env</code> с правами <code>600</code>
+          (иначе другие пользователи сервера успеют прочитать ключ):
+          <CopyBlock label="Подготовка" text={'umask 077\nmkdir -p /opt/funpay-node && chmod 700 /opt/funpay-node && cd /opt/funpay-node\ntouch .env && chmod 600 .env'} />
+        </li>
+        <li>В этой же сессии вставьте в <code>.env</code> и <code>docker-compose.yml</code> текст ниже (например, <code>nano .env</code>).</li>
+        <li>Выполните в этой папке: <code>docker compose up -d</code></li>
         <li>Откройте порт ноды ({s.server.address}) в фаерволе хостинга.</li>
       </ol>
       <CopyBlock label="SECRET_KEY" text={s.secret_key} />

@@ -28,6 +28,9 @@ type proc struct {
 	pid  int
 	out  chan []byte // исходящие строки (ограниченная очередь)
 	done chan struct{}
+	// rpcDone закрывается, когда rpcWorker вышел: после этого запросы ребёнка (в т.ч. kv.set)
+	// больше не выполняются, даже начатые до завершения процесса.
+	rpcDone chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -51,7 +54,8 @@ type proc struct {
 	stderrTail  string
 
 	hostInflight atomic.Int32
-	rpcQ         chan func() // последовательная обработка не-Host запросов ребёнка
+	refusing     atomic.Int32 // отказы, ожидающие места в очереди ответов
+	rpcQ         chan func()  // последовательная обработка не-Host запросов ребёнка
 	setMu        sync.Mutex
 	setLatest    []byte
 	setBusy      bool
@@ -69,8 +73,11 @@ type proc struct {
 }
 
 const (
-	maxLogPerSecond  = 50
-	maxHostInflight  = 16
+	maxLogPerSecond = 50
+	maxHostInflight = 16
+	// maxRefusing — сколько отказов может одновременно ждать места в очереди ответов. Честный
+	// плагин сюда не упирается: превышение значит, что ребёнок шлёт запросы, не читая ответы.
+	maxRefusing      = 64
 	maxStderrLines   = 100
 	maxStderrLineLen = 500
 )
@@ -136,7 +143,7 @@ func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &proc{
 		m: m, man: man, folder: folder, cmd: cmd, lim: lim, pid: cmd.Process.Pid,
-		out: make(chan []byte, m.queueSize+16), done: make(chan struct{}),
+		out: make(chan []byte, m.queueSize+16), done: make(chan struct{}), rpcDone: make(chan struct{}),
 		ctx: ctx, cancel: cancel,
 		pending: map[int64]chan msg{}, subs: map[string]bool{},
 		rpcQ: make(chan func(), 256), setWake: make(chan struct{}, 1),
@@ -157,6 +164,7 @@ func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
 	go func() { defer readers.Done(); p.stderrLoop(stderr) }()
 	go p.writeLoop(stdin)
 	go p.rpcWorker()
+	m.trackProc(folder, p)
 	go p.settingsLoop()
 	go func() {
 		// Wait сразу после завершения процесса закрывает каналы и освобождает читателей, даже
@@ -167,6 +175,7 @@ func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
 	}()
 
 	settings, _ := m.effectiveSettings(man)
+	m.rememberSecrets(man, settings) // до init: ошибка загрузки уже может содержать значение secret
 	init := initMsg{Manifest: man, Root: root, Settings: settings,
 		TimeoutMs: m.timeout.Milliseconds(), QueueSize: m.queueSize, MemoryLimit: m.memoryLimit}
 	if m.testNet != nil {
@@ -174,6 +183,7 @@ func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
 	}
 	if _, err := p.request("init", init, m.timeout+10*time.Second); err != nil {
 		p.stopHard("ошибка запуска")
+		p.waitQuiet(5 * time.Second) // запросы, начатые до смерти процесса, должны завершиться
 		return nil, err
 	}
 	// всё, что ребёнок отправил до ответа на init (регистрация вкладок, подписки), должно быть обработано
@@ -233,6 +243,26 @@ func (p *proc) alive() bool {
 	default:
 		return true
 	}
+}
+
+// waitQuiet ждёт, пока процесс завершится и родитель закончит обработку его запросов.
+// false — не дождались за timeout.
+func (p *proc) waitQuiet(timeout time.Duration) bool {
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	for _, ch := range []chan struct{}{p.done, p.rpcDone} {
+		select {
+		case <-ch:
+			continue // уже закрытый канал важнее истёкшего таймера
+		default:
+		}
+		select {
+		case <-ch:
+		case <-t.C:
+			return false
+		}
+	}
+	return true
 }
 
 // kill немедленно завершает процесс; причина попадёт в сообщение об ошибке.
@@ -300,6 +330,7 @@ func (p *proc) stderrLoop(r io.Reader) {
 			}
 			go p.kill(why)
 		}
+		s = p.m.redactFor(p.man.ID, s) // до обрезки: иначе secret на границе уйдёт частично
 		if utf8.RuneCountInString(s) > maxStderrLineLen {
 			s = string([]rune(s)[:maxStderrLineLen])
 		}
@@ -410,7 +441,8 @@ func (p *proc) request(method string, params any, timeout time.Duration) (json.R
 	select {
 	case r := <-ch:
 		if r.E != "" {
-			return nil, errors.New(r.E)
+			// текст ошибки пишет недоверенный ребёнок и уходит в GUI и журнал
+			return nil, errors.New(p.m.redactFor(p.man.ID, r.E))
 		}
 		return r.P, nil
 	case <-p.done:
@@ -520,6 +552,7 @@ func (p *proc) settingsLoop() {
 
 // rpcWorker обрабатывает запросы ребёнка по порядку, не задерживая readLoop (ответы на ping).
 func (p *proc) rpcWorker() {
+	defer close(p.rpcDone)
 	for {
 		select {
 		case <-p.done:
@@ -577,12 +610,12 @@ func (p *proc) route(m msg) error {
 	switch m.M {
 	case "chats.send", "chats.list", "lots.list", "orders.replyReview", "orders.review":
 		if perm := methodPerm[m.M]; !p.man.Has(perm) {
-			go p.respond(m.ID, nil, "нет права "+perm)
+			p.refuse(m.ID, "нет права "+perm)
 			return nil
 		}
 		if p.hostInflight.Add(1) > maxHostInflight {
 			p.hostInflight.Add(-1)
-			go p.respond(m.ID, nil, "слишком много одновременных запросов")
+			p.refuse(m.ID, "слишком много одновременных запросов")
 			return nil
 		}
 		go func() {
@@ -595,10 +628,27 @@ func (p *proc) route(m msg) error {
 	case p.rpcQ <- func() { p.handle(m) }:
 	default:
 		if m.ID != 0 {
-			go p.respond(m.ID, nil, "приложение перегружено")
+			p.refuse(m.ID, "приложение перегружено")
 		} // уведомления при перегрузке отбрасываются
 	}
 	return nil
+}
+
+// refuse отвечает отказом, не блокируя readLoop. Число ожидающих отказов ограничено: при
+// переполнении процесс завершается, иначе ребёнок мог бы плодить горутины родителя без предела.
+func (p *proc) refuse(id int64, text string) {
+	if id == 0 {
+		return
+	}
+	if p.refusing.Add(1) > maxRefusing {
+		p.refusing.Add(-1)
+		p.kill("нарушение протокола: слишком много запросов без чтения ответов")
+		return
+	}
+	go func() {
+		defer p.refusing.Add(-1)
+		p.respond(id, nil, text)
+	}()
 }
 
 func (p *proc) handle(m msg) (retErr error) {
@@ -865,6 +915,7 @@ func sortTabs(t []TabInfo) {
 }
 
 func (p *proc) doNotify(text string) {
+	text = p.m.redactFor(p.man.ID, text)
 	if utf8.RuneCountInString(text) > 500 {
 		text = string([]rune(text)[:500])
 	}

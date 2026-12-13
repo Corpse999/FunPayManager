@@ -159,3 +159,49 @@ func TestClearLogs(t *testing.T) {
 		t.Fatalf("count=%d", n)
 	}
 }
+
+// KVPurge удаляет все ключи плагина и перечисленные служебные пары одной транзакцией:
+// при сбое любого удаления не удаляется ничего.
+func TestKVPurge(t *testing.T) {
+	s, _ := open(t)
+	seed := func() {
+		for _, kv := range [][3]string{
+			{"p", "a", "1"}, {"p", "b", "2"}, {"sys:settings", "p", "{}"}, {"sys:enabled", "p", "1"},
+			{"q", "a", "keep"}, {"sys:settings", "q", "keep"},
+		} {
+			if err := s.KVSet(kv[0], kv[1], kv[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	has := func(pid, key string) bool {
+		_, ok, err := s.KVGet(pid, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	seed()
+	if err := s.KVPurge("p", [2]string{"sys:settings", "p"}, [2]string{"sys:enabled", "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if has("p", "a") || has("p", "b") || has("sys:settings", "p") || has("sys:enabled", "p") {
+		t.Fatal("данные плагина p не удалены")
+	}
+	if !has("q", "a") || !has("sys:settings", "q") {
+		t.Fatal("удалены данные другого плагина")
+	}
+
+	// сбой на удалении служебной пары: удаление ключей плагина должно откатиться
+	seed()
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_purge BEFORE DELETE ON plugin_kv
+		WHEN OLD.plugin_id='sys:enabled' BEGIN SELECT RAISE(ABORT, 'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KVPurge("p", [2]string{"sys:settings", "p"}, [2]string{"sys:enabled", "p"}); err == nil {
+		t.Fatal("ожидалась ошибка")
+	}
+	if !has("p", "a") || !has("p", "b") || !has("sys:settings", "p") || !has("sys:enabled", "p") {
+		t.Fatal("частичное удаление: транзакция не откатилась")
+	}
+}

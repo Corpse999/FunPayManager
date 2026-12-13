@@ -645,3 +645,42 @@ func TestContextCancel(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Форма с огромным числом полей отклоняется, а подписи полей берутся из индекса так же, как раньше:
+// label[for] важнее подписи группы, пустая подпись группы не заменяется placeholder.
+func TestLotFormFieldLimitAndLabels(t *testing.T) {
+	many := `<form class="form-offer-editor">` + strings.Repeat(`<input name="f">`, maxLotFormFields+1) + `</form>`
+	var pe *ParseError
+	if _, err := parseLotForm([]byte(many)); !errors.As(err, &pe) || !strings.Contains(pe.Reason, "too many") {
+		t.Fatalf("ожидался отказ по числу полей: %v", err)
+	}
+	form, err := parseLotForm([]byte(`<form class="form-offer-editor">
+		<input type="hidden" name="offer_id" value="5">
+		<div class="form-group"><label class="control-label">Группа</label>
+			<input name="a" id="ia"><input name="b"></div>
+		<label for="ia">По for</label>
+		<div class="form-group"><label></label><input name="c" placeholder="ph"></div>
+		<input name="d" placeholder="Подсказка">
+	</form>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"a": "По for", "b": "Группа", "c": "", "d": "Подсказка"}
+	for _, f := range form.Fields {
+		if w, ok := want[f.Name]; ok && f.Label != w {
+			t.Fatalf("%s: подпись %q, ожидалась %q", f.Name, f.Label, w)
+		}
+	}
+}
+
+// Огромная подпись не разбирается целиком: текст ограничен maxLabelBytes.
+func TestLotFormLabelTextBounded(t *testing.T) {
+	big := strings.Repeat("x", 3*maxLabelBytes)
+	form, err := parseLotForm([]byte(`<form class="form-offer-editor"><label for="i">` + big + `</label><input id="i" name="a"></form>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(form.Fields) != 1 || len(form.Fields[0].Label) != maxLabelBytes {
+		t.Fatalf("подпись не ограничена: %d", len(form.Fields[0].Label))
+	}
+}

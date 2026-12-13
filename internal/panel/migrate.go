@@ -73,21 +73,29 @@ func (s *session) serverName(id string) (string, bool) {
 	return "", false
 }
 
-// foundOnline ищет accountID среди аккаунтов онлайн-серверов.
-func (s *session) foundOnline(ctx context.Context, accountID string) bool {
-	lists, _ := forEach(s.onlineConns(), func(c *connector) ([]accounts.Public, error) {
+// foundOnline возвращает названия онлайн-серверов (кроме except), в списке которых есть accountID.
+func (s *session) foundOnline(ctx context.Context, accountID, except string) []string {
+	var conns []*connector
+	for _, c := range s.onlineConns() {
+		if c.id != except {
+			conns = append(conns, c)
+		}
+	}
+	lists, _ := forEach(conns, func(c *connector) ([]accounts.Public, error) {
 		var l []accounts.Public
 		err := c.call(ctx, nodeapi.MAccountsList, nil, &l)
 		return l, err
 	})
-	for _, l := range lists {
+	var names []string
+	for i, l := range lists {
 		for _, a := range l {
 			if a.ID == accountID {
-				return true
+				names = append(names, conns[i].serverName())
+				break
 			}
 		}
 	}
-	return false
+	return names
 }
 
 // MigrateAccounts переносит локальные аккаунты (вместе с секретами) на сервер через accounts.import
@@ -131,14 +139,13 @@ func (p *Panel) MigrateAccounts(ctx context.Context, serverID string, ids []stri
 				continue
 			}
 			// Сервер, на который начинали перенос, удалён из панели: отметка недействительна, но аккаунт
-			// мог успеть оказаться на другой ноде. Если он уже есть на онлайн-сервере — локальная копия лишняя.
-			if s.foundOnline(ctx, id) {
-				if err := s.accs.Delete(id); err != nil {
-					res.Errors = append(res.Errors, label+"уже есть на сервере, но не удалён локально: "+humanError(err, secrets...))
-					continue
-				}
-				_ = s.setPending(id, "")
-				res.Moved++
+			// мог успеть оказаться на другой ноде. Ответ ноды «этот аккаунт у меня есть» ничем не
+			// подтверждён, поэтому локальную копию по нему не удаляем: удалить её можно только переносом
+			// (accounts.import идемпотентен по ID). Если аккаунт есть на другом сервере, перенос сюда создал
+			// бы вторую копию — отказываем и называем сервер, на который его нужно перенести.
+			if names := s.foundOnline(ctx, id, serverID); len(names) > 0 {
+				res.Errors = append(res.Errors, "«"+acc.Name+"» уже есть на сервере «"+strings.Join(names, "», «")+
+					"»: перенесите аккаунт на него, тогда локальная копия будет удалена")
 				continue
 			}
 		}

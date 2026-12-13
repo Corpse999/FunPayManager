@@ -14,7 +14,68 @@ import (
 const (
 	maxFileSize  = 5 * 1024 * 1024
 	maxListItems = 1000
+	// maxDataBytes и maxDataEntries — квота папки data/ одного плагина: суммарный размер файлов
+	// и число файлов и папок. Без неё плагин с правом fs мог бы заполнить диск сервера.
+	maxDataBytes   = 50 * 1024 * 1024
+	maxDataEntries = 2000
 )
+
+var errQuota = errors.New("превышена квота папки data")
+
+// dataUsage считает размер обычных файлов и число элементов (файлов и папок) внутри root.
+// Симлинки не разыменовываются (плагин создать их не может, но учитываются как элементы).
+func dataUsage(root string) (size int64, entries int, err error) {
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if path == root {
+			return nil
+		}
+		entries++
+		if d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			size += info.Size()
+		}
+		return nil
+	})
+	return size, entries, err
+}
+
+// checkQuota проверяет, что запись size байт в файл p (внутри realBase) не выведет data/ за квоту.
+// Запись, которая не увеличивает объём и не создаёт элементов, разрешена всегда: так плагин может
+// уменьшить данные, уже превышающие квоту (например, после её введения).
+func checkQuota(realBase, p string, size int64) error {
+	used, entries, err := dataUsage(realBase)
+	if err != nil {
+		return err
+	}
+	var oldSize int64
+	newEntries := 0
+	if fi, err := os.Lstat(p); err == nil {
+		if fi.Mode().IsRegular() {
+			oldSize = fi.Size()
+		}
+	} else {
+		// недостающие элементы пути: сам файл и папки, которые создаст MkdirAll
+		for cur := p; cur != realBase && within(realBase, cur); cur = filepath.Dir(cur) {
+			if _, err := os.Lstat(cur); err == nil {
+				break
+			}
+			newEntries++
+		}
+	}
+	if size > oldSize && used-oldSize+size > maxDataBytes {
+		return errQuota
+	}
+	if newEntries > 0 && entries+newEntries > maxDataEntries {
+		return errQuota
+	}
+	return nil
+}
 
 // dataDir — единственная папка, доступная плагину: <dir>/<id>/data.
 // Сама data не должна быть симлинком/junction: иначе её цель стала бы «корнем».
@@ -84,8 +145,15 @@ func (r *runtime) installFS(fpm *goja.Object) *goja.Object {
 			r.throw("fs.write: данные должны быть корректной строкой")
 		}
 		base, _ := r.dataDir()
-		if realBase, err := filepath.EvalSymlinks(base); err != nil || p == realBase {
+		realBase, err := filepath.EvalSymlinks(base)
+		if err != nil || p == realBase {
 			r.throw("fs.write: недопустимый путь")
+		}
+		if err := checkQuota(realBase, p, int64(len(data))); err != nil {
+			if errors.Is(err, errQuota) {
+				r.throw("fs.write: превышена квота папки data (%d МБ, %d файлов и папок)", maxDataBytes>>20, maxDataEntries)
+			}
+			r.throw("fs.write: ошибка записи")
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			r.throw("fs.write: ошибка записи")

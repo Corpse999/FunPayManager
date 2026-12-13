@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"golang.org/x/net/html"
 )
 
 // LotShort - строка списка лотов профиля.
@@ -352,7 +353,12 @@ func parseLotForm(body []byte) (*LotForm, error) {
 
 	lf := &LotForm{}
 	radios := map[string]int{} // name -> индекс в Fields
-	form.Find("input, textarea, select").Each(func(_ int, s *goquery.Selection) {
+	inputs := form.Find("input, textarea, select")
+	if inputs.Length() > maxLotFormFields {
+		return nil, &ParseError{Op: "lot form", Reason: "too many form fields"}
+	}
+	labels := newLabelIndex(form)
+	inputs.Each(func(_ int, s *goquery.Selection) {
 		name, _ := s.Attr("name")
 		if name == "" {
 			return
@@ -361,7 +367,7 @@ func parseLotForm(body []byte) (*LotForm, error) {
 			return
 		}
 		_, required := s.Attr("required")
-		fld := FormField{Name: name, Label: fieldLabel(form, s), Required: required}
+		fld := FormField{Name: name, Label: labels.field(s), Required: required}
 		switch goquery.NodeName(s) {
 		case "textarea":
 			fld.Type = FieldTextarea
@@ -426,7 +432,7 @@ func parseLotForm(body []byte) (*LotForm, error) {
 					radios[name] = idx
 				}
 				rf := &lf.Fields[idx]
-				rf.Options = append(rf.Options, Option{Value: v, Label: radioLabel(form, s)})
+				rf.Options = append(rf.Options, Option{Value: v, Label: labels.radio(s)})
 				if _, ch := s.Attr("checked"); ch {
 					rf.Value = v
 				}
@@ -460,28 +466,97 @@ func hiddenGroup(s *goquery.Selection) bool {
 	return s.ParentsFiltered(".form-group.hidden, .hidden").Length() > 0
 }
 
-func fieldLabel(form, s *goquery.Selection) string {
+// maxLotFormFields — сколько полей формы лота разбирается. В настоящей форме их десятки; предел
+// не даёт ответу с огромным числом полей занять CPU надолго.
+const maxLotFormFields = 1000
+
+// labelIndex — подписи полей формы, собранные за один проход: поиск подписи для каждого поля
+// заново по всей форме был бы квадратичным по размеру ответа.
+type labelIndex struct {
+	byFor map[string]string          // label[for] -> текст первой такой подписи
+	group map[*html.Node]*groupLabel // .form-group -> его первая подпись (nil — подписи нет)
+}
+
+type groupLabel struct{ text string }
+
+func newLabelIndex(form *goquery.Selection) *labelIndex {
+	li := &labelIndex{byFor: map[string]string{}, group: map[*html.Node]*groupLabel{}}
+	form.Find("label").Each(func(_ int, l *goquery.Selection) {
+		if f, ok := l.Attr("for"); ok && f != "" {
+			if _, seen := li.byFor[f]; !seen {
+				li.byFor[f] = labelText(l)
+			}
+		}
+	})
+	return li
+}
+
+func (li *labelIndex) field(s *goquery.Selection) string {
 	if id, ok := s.Attr("id"); ok && id != "" {
-		if l := form.Find("label").FilterFunction(func(_ int, l *goquery.Selection) bool {
-			f, _ := l.Attr("for")
-			return f == id
-		}).First(); l.Length() > 0 {
-			return cleanText(l.Text())
+		if t, ok := li.byFor[id]; ok {
+			return t
 		}
 	}
 	if g := s.Closest(".form-group"); g.Length() > 0 {
-		if l := g.Find(".control-label, label").First(); l.Length() > 0 {
-			return cleanText(l.Text())
+		n := g.Get(0)
+		gl, cached := li.group[n]
+		if !cached {
+			if l := g.Find(".control-label, label").First(); l.Length() > 0 {
+				gl = &groupLabel{text: labelText(l)}
+			}
+			li.group[n] = gl
+		}
+		if gl != nil {
+			return gl.text
 		}
 	}
 	return cleanText(attrOr(s, "placeholder", ""))
 }
 
-func radioLabel(form, s *goquery.Selection) string {
-	if l := s.Closest("label"); l.Length() > 0 {
-		return cleanText(l.Text())
+// Подпись поля — короткий текст. Предел обхода не даёт подписи с огромным (или вложенным в другие
+// подписи) содержимым превратить разбор формы в «число полей × размер ответа».
+const (
+	maxLabelBytes = 1000
+	maxLabelNodes = 5000
+)
+
+// labelText — текст подписи (как Selection.Text, затем cleanText), не больше maxLabelBytes байт
+// и не дальше maxLabelNodes узлов от начала подписи.
+func labelText(l *goquery.Selection) string {
+	if l.Length() == 0 {
+		return ""
 	}
-	return fieldLabel(form, s)
+	var b strings.Builder
+	nodes := 0
+	var walk func(n *html.Node) bool
+	walk = func(n *html.Node) bool {
+		nodes++
+		if nodes > maxLabelNodes || b.Len() >= maxLabelBytes {
+			return false
+		}
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if !walk(c) {
+				return false
+			}
+		}
+		return true
+	}
+	walk(l.Get(0))
+	t := b.String()
+	if len(t) > maxLabelBytes {
+		t = strings.ToValidUTF8(t[:maxLabelBytes], "")
+	}
+	return cleanText(t)
+}
+
+func (li *labelIndex) radio(s *goquery.Selection) string {
+	if l := s.Closest("label"); l.Length() > 0 {
+		return labelText(l)
+	}
+	return li.field(s)
 }
 
 // SaveLot отправляет форму на POST /lots/offerSave. Отправляются все поля, как это делает браузер

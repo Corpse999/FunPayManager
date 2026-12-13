@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"funpay-manager/internal/accounts"
@@ -92,6 +93,11 @@ const (
 	maxRestarts    = 3
 	restartWindow  = 5 * time.Minute
 	reapprovalText = "права изменились — включите заново"
+	// updateText — плагин заменён новой версией. Автор в manifest ничем не подтверждён, поэтому
+	// новая версия не запускается с прежним утверждением: пользователь включает её сам.
+	updateText = "плагин обновлён — проверьте автора и права и включите заново"
+	// pendingUpdate — значение sys:enabled после обновления: не совпадает ни с одним отпечатком.
+	pendingUpdate = "update"
 )
 
 type entry struct {
@@ -104,6 +110,19 @@ type entry struct {
 	stopped   bool // авто-рестарты исчерпаны: ждём ручного Enable/Reload
 	reapprove bool
 	crashes   []time.Time
+	// startDone закрывается, когда finishStart этой записи завершился полностью
+	// (в т.ч. остановил и дождался процесса, если запись за время старта устарела).
+	startDone chan struct{}
+	// epoch растёт при каждом Disable: запуск, начатый до выключения, устаревает, даже если
+	// плагин тут же включили снова (иначе его подключил бы новый Enable, а остановил Disable).
+	epoch uint64
+}
+
+// startReq — один запуск записи: его канал завершения и эпоха включения на момент начала.
+type startReq struct {
+	e     *entry
+	done  chan struct{}
+	epoch uint64
 }
 
 type testNet struct {
@@ -125,6 +144,7 @@ type Manager struct {
 	backoff      time.Duration
 	guiTimeout   time.Duration // таймаут renderTab/tabAction для GUI
 	testNet      *testNet      // только тесты
+	testPurgeErr error         // только тесты: сбой очистки данных плагина
 
 	// installMu сериализует Install/Delete и не пускает Reload/ReloadAll в середину замены папки.
 	// Порядок захвата: installMu, затем mu.
@@ -133,6 +153,17 @@ type Manager struct {
 	mu      sync.Mutex
 	plugins map[string]*entry
 	closed  bool
+
+	// secrets — значения secret-настроек каждого плагина (текущие и прежние), которые вырезаются из
+	// журнала и текстов ошибок плагина на стороне родителя. Своя блокировка: читается без m.mu.
+	secMu   sync.RWMutex
+	secrets map[string][]string
+
+	// Незавершённые запуски и живые процессы по папке плагина (под mu). Нужны, чтобы при смене
+	// автора дождаться ВСЕХ процессов прежнего кода, включая устаревшие после Reload/Install
+	// и ещё не подключённые к записи, прежде чем удалять его данные.
+	starts map[string]map[chan struct{}]struct{}
+	live   map[string]map[*proc]struct{}
 }
 
 const (
@@ -171,7 +202,110 @@ func NewManager(o Options) (*Manager, error) {
 }
 
 func (m *Manager) logPlugin(id, level, msg string) {
-	_ = m.store.AppendLog("", level, store.PluginSourcePrefix+id, msg)
+	_ = m.store.AppendLog("", level, store.PluginSourcePrefix+id, m.redactFor(id, msg))
+}
+
+const (
+	// minSecretLen — значения secret короче не маскируются (иначе «***» заменил бы обычные слова).
+	minSecretLen = 4
+	// maxRememberedSecrets — сколько значений secret (с учётом прежних после смены) помнить на плагин.
+	maxRememberedSecrets = 32
+)
+
+// secretValues возвращает значения secret-полей manifest из настроек.
+func secretValues(man Manifest, settings map[string]any) []string {
+	var out []string
+	for _, f := range man.Settings {
+		if f.Type != "secret" {
+			continue
+		}
+		if s, ok := settings[f.Key].(string); ok && len(s) >= minSecretLen {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// rememberSecrets добавляет значения secret-настроек плагина к маскируемым. Прежние значения
+// сохраняются: плагин их уже знает и мог бы вывести после смены настройки.
+func (m *Manager) rememberSecrets(man Manifest, settings map[string]any) {
+	add := secretValues(man, settings)
+	if len(add) == 0 {
+		return
+	}
+	m.secMu.Lock()
+	defer m.secMu.Unlock()
+	if m.secrets == nil {
+		m.secrets = map[string][]string{}
+	}
+	cur := m.secrets[man.ID]
+	for _, s := range add {
+		// текущее значение переносится в конец: при обрезке до лимита выпадают самые старые
+		kept := cur[:0:0]
+		for _, c := range cur {
+			if c != s {
+				kept = append(kept, c)
+			}
+		}
+		cur = append(kept, s)
+	}
+	if len(cur) > maxRememberedSecrets {
+		cur = append([]string(nil), cur[len(cur)-maxRememberedSecrets:]...)
+	}
+	m.secrets[man.ID] = cur
+}
+
+func (m *Manager) forgetSecrets(id string) {
+	m.secMu.Lock()
+	delete(m.secrets, id)
+	m.secMu.Unlock()
+}
+
+// redactFor заменяет известные значения secret-настроек плагина id на «***».
+func (m *Manager) redactFor(id, s string) string {
+	m.secMu.RLock()
+	secs := m.secrets[id]
+	m.secMu.RUnlock()
+	return redactSecrets(s, secs)
+}
+
+// jsonEscaped — строка в том виде, в каком она стоит внутри JSON (без кавычек, без экранирования HTML,
+// как у JSON.stringify).
+func jsonEscaped(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(s) != nil {
+		return s
+	}
+	out := strings.TrimSuffix(b.String(), "\n")
+	if len(out) >= 2 {
+		out = out[1 : len(out)-1]
+	}
+	return out
+}
+
+// redactSecrets заменяет значения на «***», начиная с самых длинных: значение, которое является
+// частью другого, не должно оставить в тексте хвост более длинного секрета.
+func redactSecrets(s string, secs []string) string {
+	if len(secs) == 0 || s == "" {
+		return s
+	}
+	// плагин может вывести значение внутри JSON.stringify: маскируем и экранированную форму
+	sorted := make([]string, 0, 2*len(secs))
+	for _, sec := range secs {
+		sorted = append(sorted, sec)
+		if esc := jsonEscaped(sec); esc != sec {
+			sorted = append(sorted, esc)
+		}
+	}
+	sort.SliceStable(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
+	for _, sec := range sorted {
+		if sec != "" {
+			s = strings.ReplaceAll(s, sec, "***")
+		}
+	}
+	return s
 }
 
 func (m *Manager) emitUI(e UIEvent) {
@@ -216,7 +350,7 @@ func (m *Manager) Scan() []PluginInfo {
 		return nil
 	}
 	found := map[string]bool{}
-	var toStart []*entry
+	var toStart []*startReq
 	var toStop []*proc
 	if dirEntries, err := os.ReadDir(m.dir); err == nil {
 		for _, de := range dirEntries {
@@ -229,8 +363,8 @@ func (m *Manager) Scan() []PluginInfo {
 				continue
 			}
 			e := m.loadEntryLocked(folder)
-			if m.beginStartLocked(e) {
-				toStart = append(toStart, e)
+			if r := m.beginStartLocked(e); r != nil {
+				toStart = append(toStart, r)
 			}
 		}
 	}
@@ -247,9 +381,9 @@ func (m *Manager) Scan() []PluginInfo {
 		p.stop()
 	}
 	var wg sync.WaitGroup
-	for _, e := range toStart {
+	for _, r := range toStart {
 		wg.Add(1)
-		go func(e *entry) { defer wg.Done(); _ = m.finishStart(e) }(e)
+		go func(r *startReq) { defer wg.Done(); _ = m.finishStart(r) }(r)
 	}
 	wg.Wait()
 	return m.List()
@@ -268,40 +402,169 @@ func (m *Manager) loadEntryLocked(folder string) *entry {
 	e.enabled, e.reapprove = m.approved(man)
 	if e.reapprove {
 		e.loadErr = reapprovalText
+		if v, _, _ := m.store.KVGet(kvEnabled, man.ID); v == pendingUpdate {
+			e.loadErr = updateText
+		}
 	}
 	return e
 }
 
-// beginStartLocked помечает запись как «запускается»; true — вызывающий обязан вызвать finishStart.
-func (m *Manager) beginStartLocked(e *entry) bool {
+// beginStartLocked помечает запись как «запускается»; не nil — вызывающий обязан вызвать finishStart.
+func (m *Manager) beginStartLocked(e *entry) *startReq {
 	if m.closed || !e.enabled || e.p != nil || e.starting || e.man.ID == "" {
-		return false
+		return nil
 	}
-	e.starting = true
+	r := m.markStartingLocked(e)
 	e.stopped = false
 	e.loadErr = ""
-	return true
+	return r
+}
+
+// markStartingLocked помечает запись как запускающуюся и регистрирует запуск. Под m.mu.
+// Каждый такой вызов обязан завершиться endStart (через finishStart или отменой).
+func (m *Manager) markStartingLocked(e *entry) *startReq {
+	e.starting = true
+	ch := make(chan struct{})
+	e.startDone = ch
+	if m.starts == nil {
+		m.starts = map[string]map[chan struct{}]struct{}{}
+	}
+	if m.starts[e.folder] == nil {
+		m.starts[e.folder] = map[chan struct{}]struct{}{}
+	}
+	m.starts[e.folder][ch] = struct{}{}
+	return &startReq{e: e, done: ch, epoch: e.epoch}
+}
+
+// clearStartingLocked снимает флаг «запускается», если он ещё относится к запуску r
+// (после Disable флаг мог перейти к новому запуску). Под m.mu.
+func clearStartingLocked(r *startReq) {
+	if r.e.startDone == r.done {
+		r.e.starting = false
+		r.e.startDone = nil
+	}
+}
+
+// endStart снимает регистрацию запуска e (ch — его канал) и будит ожидающих.
+func (m *Manager) endStart(folder string, ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.starts[folder], ch)
+	m.mu.Unlock()
+	close(ch)
+}
+
+// trackProc регистрирует живой процесс; регистрация снимается, когда родитель перестал
+// обрабатывать его запросы (rpcDone).
+func (m *Manager) trackProc(folder string, p *proc) {
+	m.mu.Lock()
+	if m.live == nil {
+		m.live = map[string]map[*proc]struct{}{}
+	}
+	if m.live[folder] == nil {
+		m.live[folder] = map[*proc]struct{}{}
+	}
+	m.live[folder][p] = struct{}{}
+	m.mu.Unlock()
+	go func() {
+		<-p.rpcDone
+		m.mu.Lock()
+		delete(m.live[folder], p)
+		m.mu.Unlock()
+	}()
+}
+
+// quiesce дожидается, пока завершатся все запуски и затихнут все процессы плагина folder.
+// Вызывать, когда запись уже заменена заглушкой (beginReplace): новых запусков не будет.
+func (m *Manager) quiesce(folder string, timeout time.Duration) error {
+	m.mu.Lock()
+	starts, ps := m.activityLocked(folder)
+	m.mu.Unlock()
+	return waitActivity(starts, ps, timeout)
+}
+
+// activityLocked — снимок незавершённых запусков и живых процессов папки (folder == "" — всех). Под m.mu.
+func (m *Manager) activityLocked(folder string) (starts []chan struct{}, ps []*proc) {
+	for f, set := range m.starts {
+		if folder == "" || f == folder {
+			for ch := range set {
+				starts = append(starts, ch)
+			}
+		}
+	}
+	for f, set := range m.live {
+		if folder == "" || f == folder {
+			for p := range set {
+				ps = append(ps, p)
+			}
+		}
+	}
+	return starts, ps
+}
+
+// waitActivity ждёт завершения запусков из снимка (устаревший запуск сам останавливает свой
+// процесс до endStart), затем останавливает процессы из снимка и ждёт, пока они затихнут.
+func waitActivity(starts []chan struct{}, ps []*proc, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for _, ch := range starts {
+		select {
+		case <-ch:
+			continue // уже завершённый запуск важнее истёкшего срока
+		default:
+		}
+		select {
+		case <-ch:
+		case <-time.After(time.Until(deadline)):
+			return errors.New("прежний процесс плагина не завершил запуск")
+		}
+	}
+	var wg sync.WaitGroup
+	var failed atomic.Bool
+	for _, p := range ps {
+		wg.Add(1)
+		go func(p *proc) {
+			defer wg.Done()
+			p.stop()
+			if !p.waitQuiet(time.Until(deadline)) {
+				failed.Store(true)
+			}
+		}(p)
+	}
+	wg.Wait()
+	if failed.Load() {
+		return errors.New("прежний процесс плагина не остановился")
+	}
+	return nil
 }
 
 // finishStart запускает процесс БЕЗ m.mu и затем под локом подключает его, если запись
 // не была заменена, выключена или менеджер не закрыт за время старта.
-func (m *Manager) finishStart(e *entry) error {
+func (m *Manager) finishStart(r *startReq) error {
+	e := r.e
+	defer m.endStart(e.folder, r.done)
 	p, err := startProc(m, e.man, e.folder)
 	m.mu.Lock()
-	e.starting = false
-	stale := m.closed || !e.enabled || m.plugins[e.folder] != e
+	clearStartingLocked(r)
+	stale := m.closed || !e.enabled || m.plugins[e.folder] != e || e.epoch != r.epoch || e.p != nil
 	if err == nil && !stale {
 		e.p = p
 		m.mu.Unlock()
 		go m.watch(e, p)
 		return nil
 	}
+	if err != nil {
+		err = errors.New(m.redactFor(e.man.ID, err.Error()))
+	}
 	if err != nil && !stale {
 		e.loadErr = err.Error()
 	}
 	m.mu.Unlock()
 	if err == nil {
+		// устаревший процесс должен затихнуть до endStart: его ждёт Install при смене автора
 		p.stop()
+		p.waitQuiet(10 * time.Second)
 		return nil
 	}
 	m.logPlugin(e.man.ID, "error", "не удалось запустить: "+err.Error())
@@ -321,7 +584,7 @@ func (m *Manager) watch(e *entry, p *proc) {
 		m.mu.Unlock()
 		return
 	}
-	reason := "процесс плагина завершился: " + p.reason()
+	reason := m.redactFor(e.man.ID, "процесс плагина завершился: "+p.reason())
 	e.loadErr = reason
 	now := time.Now()
 	recent := e.crashes[:0]
@@ -339,18 +602,19 @@ func (m *Manager) watch(e *entry, p *proc) {
 		return
 	}
 	delay := m.backoff << (len(e.crashes) - 1)
-	e.starting = true
+	r := m.markStartingLocked(e)
 	m.mu.Unlock()
 	m.logPlugin(e.man.ID, "error", reason+fmt.Sprintf("; перезапуск через %v", delay))
 	time.AfterFunc(delay, func() {
 		m.mu.Lock()
-		if m.closed || !e.enabled || m.plugins[e.folder] != e || e.p != nil {
-			e.starting = false
+		if m.closed || !e.enabled || m.plugins[e.folder] != e || e.p != nil || e.epoch != r.epoch {
+			clearStartingLocked(r)
 			m.mu.Unlock()
+			m.endStart(e.folder, r.done)
 			return
 		}
 		m.mu.Unlock()
-		_ = m.finishStart(e) // starting уже true
+		_ = m.finishStart(r) // starting уже true
 	})
 }
 
@@ -409,17 +673,19 @@ func (m *Manager) Enable(id string) error {
 	e.reapprove = false
 	e.stopped = false
 	e.crashes = nil // ручное включение сбрасывает счётчик падений
-	if e.loadErr == reapprovalText {
+	if e.loadErr == reapprovalText || e.loadErr == updateText {
 		e.loadErr = ""
 	}
-	start := m.beginStartLocked(e)
+	r := m.beginStartLocked(e)
 	m.mu.Unlock()
-	if !start {
+	if r == nil {
 		return nil
 	}
-	return m.finishStart(e)
+	return m.finishStart(r)
 }
 
+// Disable выключает плагин и возвращается, только когда все его процессы, включая ещё
+// запускающиеся, остановлены и родитель закончил обработку их запросов.
 func (m *Manager) Disable(id string) error {
 	m.mu.Lock()
 	e, err := m.get(id)
@@ -435,11 +701,16 @@ func (m *Manager) Disable(id string) error {
 	e.reapprove = false
 	e.stopped = false
 	e.loadErr = ""
-	p := e.p
 	e.p = nil
+	// Начатый запуск устаревает: следующий Enable начнёт свой, а не подхватит этот.
+	e.epoch++
+	e.starting = false
+	e.startDone = nil
+	// Снимок под тем же локом: запуски и процессы, начатые после выключения (новый Enable), не трогаем.
+	starts, ps := m.activityLocked(e.folder)
 	m.mu.Unlock()
-	if p != nil {
-		p.stop()
+	if err := waitActivity(starts, ps, m.timeout+30*time.Second); err != nil {
+		return fmt.Errorf("плагин выключен, но его процесс ещё не остановлен: %w", err)
 	}
 	return nil
 }
@@ -461,7 +732,7 @@ func (m *Manager) Reload(id string) error {
 	p := old.p
 	old.p = nil
 	ne := m.loadEntryLocked(old.folder) // заменяет запись; старый старт (если был) станет stale
-	start := m.beginStartLocked(ne)
+	r := m.beginStartLocked(ne)
 	loadErr := ne.loadErr // читаем под локом: поле пишут Disable/finishStart/watch
 	m.mu.Unlock()
 	if p != nil {
@@ -470,8 +741,8 @@ func (m *Manager) Reload(id string) error {
 	if loadErr != "" {
 		return errors.New(loadErr)
 	}
-	if start {
-		return m.finishStart(ne)
+	if r != nil {
+		return m.finishStart(r)
 	}
 	return nil
 }
@@ -532,19 +803,19 @@ func (m *Manager) Dispatch(ev Event) {
 	}
 }
 
-// Close останавливает все процессы плагинов (shutdown, затем kill через 2 с).
+// Close останавливает все процессы плагинов (shutdown, затем kill через 2 с), включая
+// запускающиеся, и ждёт, пока родитель закончит обработку их запросов.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
-	var ps []*proc
 	for _, e := range m.plugins {
-		if e.p != nil {
-			ps = append(ps, e.p)
-			e.p = nil
-		}
+		e.p = nil
 	}
+	starts, ps := m.activityLocked("")
 	m.mu.Unlock()
-	stopAll(ps)
+	if err := waitActivity(starts, ps, m.timeout+10*time.Second); err != nil {
+		m.logPlugin("", "error", "закрытие менеджера плагинов: "+err.Error())
+	}
 }
 
 func (m *Manager) procOf(id string) (*proc, error) {
@@ -711,20 +982,24 @@ func (m *Manager) Settings(id string) ([]SettingView, error) {
 // SetSettings сохраняет значения (неизвестные ключи отклоняются; пустой secret = не менять)
 // и уведомляет запущенный плагин через fpm.onSettingsChanged.
 func (m *Manager) SetSettings(id string, values map[string]any) error {
+	// Поиск записи, чтение, слияние и запись — под одним m.mu: иначе запись настроек старой версии
+	// могла бы пройти после очистки данных при смене автора (Install). Пока идёт установка, запись —
+	// заглушка, и get вернёт ошибку.
 	m.mu.Lock()
 	e, err := m.get(id)
-	m.mu.Unlock()
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
-	saved := m.loadSaved(id)
 	fields := map[string]SettingField{}
 	for _, f := range e.man.Settings {
 		fields[f.Key] = f
 	}
+	saved := m.loadSaved(id)
 	for k, v := range values {
 		f, ok := fields[k]
 		if !ok {
+			m.mu.Unlock()
 			return fmt.Errorf("неизвестная настройка %q", k)
 		}
 		if f.Type == "secret" {
@@ -734,16 +1009,21 @@ func (m *Manager) SetSettings(id string, values map[string]any) error {
 		}
 		cv, err := coerceSetting(f, v)
 		if err != nil {
+			m.mu.Unlock()
 			return fmt.Errorf("настройка %q: %w", k, err)
 		}
 		saved[k] = cv
 	}
 	b, err := json.Marshal(saved)
+	if err == nil {
+		err = m.store.KVSet(kvSettings, id, string(b))
+	}
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := m.store.KVSet(kvSettings, id, string(b)); err != nil {
-		return err
+	if eff, err := m.effectiveSettings(e.man); err == nil {
+		m.rememberSecrets(e.man, eff)
 	}
 	m.mu.Lock()
 	p := e.p

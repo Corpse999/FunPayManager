@@ -159,7 +159,7 @@ func (c *Core) getChats(ctx context.Context, s *session, accountID string) ([]Ch
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	list, err := cl.Chats(ctx)
 	if err != nil {
@@ -185,7 +185,7 @@ func (c *Core) GetChatHistory(ctx context.Context, accountID string, chatID, bef
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	h, err := cl.ChatHistory(ctx, chatID, beforeID)
 	if err != nil {
@@ -210,7 +210,7 @@ func (c *Core) GetChatImage(ctx context.Context, accountID, imageURL string) (st
 	if err != nil {
 		return "", c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	data, err := cl.FetchImage(ctx, imageURL)
 	if err != nil {
@@ -256,7 +256,7 @@ func (c *Core) sendMessage(ctx context.Context, s *session, accountID string, ch
 	if err != nil {
 		return c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	return c.wrap(cl.SendMessage(ctx, chatID, text), w.secrets()...)
 }
@@ -270,7 +270,7 @@ func (c *Core) orderReview(ctx context.Context, s *session, accountID, orderID s
 	if err != nil {
 		return OrderReviewDTO{}, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	r, err := cl.OrderReview(ctx, orderID)
 	if err != nil {
@@ -294,7 +294,7 @@ func (c *Core) replyReview(ctx context.Context, s *session, accountID, orderID, 
 	if err != nil {
 		return c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	return c.wrap(cl.ReplyReview(ctx, orderID, text), w.secrets()...)
 }
@@ -311,7 +311,7 @@ func (c *Core) MarkChatRead(ctx context.Context, accountID string, chatID int64)
 	if err != nil {
 		return c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	return c.wrap(cl.MarkChatRead(ctx, chatID), w.secrets()...)
 }
@@ -329,7 +329,7 @@ func (c *Core) GetUserStatus(ctx context.Context, accountID string, userID int64
 	if err != nil {
 		return UserStatusDTO{}, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	st, err := cl.UserStatusOf(ctx, userID)
 	if err != nil {
@@ -418,7 +418,7 @@ func (c *Core) getLots(ctx context.Context, s *session, accountID string) ([]Lot
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	list, err := cl.MyLots(ctx)
 	if err != nil {
@@ -464,7 +464,7 @@ func (c *Core) GetLotForm(ctx context.Context, accountID string, lotID int64) (*
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	f, err := cl.LotForm(ctx, lotID)
 	if err != nil {
@@ -485,7 +485,7 @@ func (c *Core) GetNewLotForm(ctx context.Context, accountID string, nodeID int64
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	f, err := cl.NewLotForm(ctx, nodeID)
 	if err != nil {
@@ -509,7 +509,7 @@ func (c *Core) SaveLot(ctx context.Context, accountID string, lotID, nodeID int6
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	var f *funpay.LotForm
 	if lotID > 0 {
@@ -607,7 +607,7 @@ func (c *Core) DeleteLot(ctx context.Context, accountID string, lotID int64) err
 	if err != nil {
 		return c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	err = cl.DeleteLot(ctx, lotID)
 	var lse *funpay.LotSaveError
@@ -637,7 +637,7 @@ func (c *Core) RaiseLots(ctx context.Context, accountID string, nodeID int64) (*
 	if err != nil {
 		return nil, c.wrap(err)
 	}
-	ctx, cancel := opCtx(ctx)
+	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
 	gameID, err := cl.GameIDForNode(ctx, nodeID)
 	if err != nil {

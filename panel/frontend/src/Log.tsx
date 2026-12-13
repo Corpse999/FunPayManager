@@ -43,7 +43,8 @@ export function LogView() {
   }
 
   const shown = rows && server ? rows.filter(r => r.server_id === server) : rows
-  const name = (id: string) => app.accounts.find(a => a.id === id)?.name ?? ''
+  // Аккаунт ищется на том же сервере, что прислал запись: нода не может подписать запись чужим аккаунтом.
+  const name = (r: LogEntry) => app.accounts.find(a => a.id === r.account_id && a.server_id === r.server_id)?.name ?? ''
 
   return (
     <div className="page">
@@ -74,7 +75,7 @@ export function LogView() {
                 <td>{LEVEL[r.level] ?? r.level}</td>
                 <td>{r.server_name}</td>
                 <td>{r.source}</td>
-                <td>{name(r.account_id)}</td>
+                <td>{name(r)}</td>
                 <td className="log-msg wrap">{r.message}</td>
               </tr>
             ))}

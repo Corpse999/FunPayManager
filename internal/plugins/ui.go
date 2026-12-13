@@ -20,6 +20,7 @@ const (
 	maxTabs         = 10
 	maxActionBytes  = 256 * 1024
 	maxTableCells   = 5000
+	maxTableRows    = 1000 // строк во всех таблицах вкладки, включая пустые
 	maxOptions      = 200
 	maxNotifyPerSec = 5
 )
@@ -72,7 +73,7 @@ func (r *runtime) installUI(fpm *goja.Object) *goja.Object {
 		return goja.Undefined()
 	}))
 	_ = ui.Set("notify", r.fn(func(call goja.FunctionCall) goja.Value {
-		text := r.argString(call, 0, "text", 4000)
+		text := r.redact(r.argString(call, 0, "text", 4000))
 		if utf8.RuneCountInString(text) > 500 {
 			text = string([]rune(text)[:500])
 		}
@@ -84,7 +85,7 @@ func (r *runtime) installUI(fpm *goja.Object) *goja.Object {
 
 // ---- проверка дерева ----
 
-type uiState struct{ nodes, cells int }
+type uiState struct{ nodes, cells, rows int }
 
 func sanitizeUI(raw []byte) (json.RawMessage, error) {
 	var v any
@@ -265,6 +266,10 @@ func (s *uiState) table(m, out map[string]any) error {
 		oc = append(oc, cs)
 	}
 	rows, _ := m["rows"].([]any)
+	s.rows += len(rows)
+	if s.rows > maxTableRows {
+		return fmt.Errorf("table: слишком много строк (максимум %d)", maxTableRows)
+	}
 	orows := make([]any, 0, len(rows))
 	for _, r := range rows {
 		cells, ok := r.([]any)

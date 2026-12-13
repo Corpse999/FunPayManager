@@ -2,7 +2,8 @@
 # Проще всего взять .env и docker-compose.yml из панели: «Серверы» → «Добавить сервер» (docs/deployment.md).
 # Этот файл — альтернатива для ручной установки:
 #   1. Добавьте сервер в панели и скопируйте блок .env.
-#   2. Создайте рядом файл .env с этим текстом (NODE_PORT и SECRET_KEY), chmod 600 .env. Не коммитьте его.
+#   2. До вставки ключа создайте пустой .env с правами 600 (umask 077; touch .env; chmod 600 .env),
+#      затем впишите в него NODE_PORT и SECRET_KEY. Не коммитьте его.
 #   3. docker compose up -d
 # Версию можно закрепить в .env: NODE_IMAGE=ghcr.io/corpse999/funpay-manager-node:1.2.3
 # Сборка из исходников вместо скачивания: см. docker-compose.build.yml.

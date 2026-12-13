@@ -16,9 +16,14 @@ import (
 
 var errNoAccount = errors.New("Аккаунт не найден")
 
+// errAccountConflict: один и тот же ID аккаунта заявили несколько серверов. Какой из них настоящий,
+// панель проверить не может, поэтому действия с аккаунтом и его события блокируются до устранения.
+var errAccountConflict = errors.New("Аккаунт с этим ID заявлен несколькими серверами: действия с ним заблокированы. Удалите дубликат на одном из серверов")
+
 // setRoutes заменяет маршруты сервера. Остановленный коннектор маршрутов не добавляет (проверка под
-// тем же мьютексом, что и dropRoutes). Аккаунт, уже закреплённый за другим сервером, не перехватывается
-// (нода не должна уметь «забрать» чужой accountID).
+// тем же мьютексом, что и dropRoutes). Маршрут есть только у аккаунта, который заявил ровно один
+// сервер: нода не должна уметь «забрать» чужой accountID, а при коллизии панель не знает, какой
+// сервер настоящий, поэтому не выбирает ни один (порядок подключения ничего не доказывает).
 func (s *session) setRoutes(c *connector, ids []string) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
@@ -30,10 +35,38 @@ func (s *session) setRoutes(c *connector, ids []string) {
 		return
 	}
 	for _, id := range ids {
-		if _, taken := s.routes[id]; !taken {
-			s.routes[id] = c.id
+		if s.claims[id] == nil {
+			s.claims[id] = map[string]struct{}{}
 		}
+		s.claims[id][c.id] = struct{}{}
+		s.rebuildRouteLocked(id)
 	}
+}
+
+// rebuildRouteLocked пересчитывает маршрут аккаунта по заявкам серверов. Под rmu.
+func (s *session) rebuildRouteLocked(id string) {
+	set := s.claims[id]
+	if len(set) != 1 {
+		delete(s.routes, id)
+		return
+	}
+	for sid := range set {
+		s.routes[id] = sid
+	}
+}
+
+// routedTo: маршрут аккаунта ведёт именно на сервер serverID.
+func (s *session) routedTo(accountID, serverID string) bool {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	return s.routes[accountID] == serverID
+}
+
+// conflicted: аккаунт заявлен несколькими серверами.
+func (s *session) conflicted(accountID string) bool {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	return len(s.claims[accountID]) > 1
 }
 
 // registerOwner делает c текущим коннектором своего сервера (вызывается при создании).
@@ -44,10 +77,15 @@ func (s *session) registerOwner(c *connector) {
 }
 
 func (s *session) removeRoutesLocked(serverID string) {
-	for id, sid := range s.routes {
-		if sid == serverID {
-			delete(s.routes, id)
+	for id, set := range s.claims {
+		if _, ok := set[serverID]; !ok {
+			continue
 		}
+		delete(set, serverID)
+		if len(set) == 0 {
+			delete(s.claims, id)
+		}
+		s.rebuildRouteLocked(id)
 	}
 }
 
@@ -127,6 +165,9 @@ func (p *Panel) accountConn(ctx context.Context, s *session, accountID string) (
 	})
 	if c := s.routeOf(accountID); c != nil {
 		return c, nil
+	}
+	if s.conflicted(accountID) {
+		return nil, errAccountConflict
 	}
 	return nil, errNoAccount
 }
@@ -238,6 +279,10 @@ func (p *Panel) UpdateAccount(ctx context.Context, in AccountInput) (Account, er
 	if err != nil {
 		return Account{}, err
 	}
+	// Введённые данные (golden_key, пароль прокси) уходят только на сервер, для которого их вводили.
+	if in.ServerID == "" || c.id != in.ServerID {
+		return Account{}, errors.New("аккаунт сейчас относится к другому серверу: обновите список и откройте форму заново")
+	}
 	var pub accounts.Public
 	if err := c.call(ctx, nodeapi.MAccountsUpdate, in.core(), &pub); err != nil {
 		return Account{}, wrapRemote(err, []string{in.GoldenKey, in.ProxyPassword})
@@ -273,6 +318,9 @@ func (p *Panel) AccountStatuses(ctx context.Context) ([]core.AccountStatus, erro
 		offline := func() []core.AccountStatus {
 			var out []core.AccountStatus
 			for _, id := range c.accountIDs() {
+				if !c.owns(id) {
+					continue
+				}
 				out = append(out, core.AccountStatus{AccountID: id, State: StateOfflineAccount,
 					Error: "Сервер «" + c.serverName() + "» недоступен"})
 			}
@@ -287,7 +335,7 @@ func (p *Panel) AccountStatuses(ctx context.Context) ([]core.AccountStatus, erro
 		}
 		out := sts[:0]
 		for _, st := range sts {
-			if c.knows(st.AccountID) {
+			if c.owns(st.AccountID) {
 				out = append(out, st)
 			}
 		}

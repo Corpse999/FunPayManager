@@ -76,6 +76,11 @@ type session struct {
 	workers map[string]*worker
 
 	pwFails int // неверные попытки смены мастер-пароля подряд; под Core.opMu
+
+	// ctx отменяется в teardown: пользовательские операции, начатые до блокировки, прерываются,
+	// а не завершаются уже после неё.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // Core — корневой объект приложения.
@@ -190,7 +195,8 @@ func (c *Core) start(v *vault.Vault) error {
 			_ = st.KVSet("sys:core", "seeded", "1")
 		}
 	}
-	s := &session{vault: v, accs: accounts.New(v), st: st, workers: map[string]*worker{}}
+	sctx, scancel := context.WithCancel(context.Background())
+	s := &session{vault: v, accs: accounts.New(v), st: st, workers: map[string]*worker{}, ctx: sctx, cancel: scancel}
 	pm, err := plugins.NewManager(plugins.Options{
 		Dir: c.PluginsDir(), Store: st, Host: &host{c: c, s: s},
 		OnUIEvent: func(e plugins.UIEvent) { c.emit("plugin:ui", e) },
@@ -241,6 +247,7 @@ func (c *Core) teardown(logIt bool) {
 	if s == nil {
 		return
 	}
+	s.cancel() // прерывает начатые пользовательские операции (opCtx)
 	s.lcMu.Lock()
 	s.closed = true
 	c.stopAllWorkers(s)
@@ -288,11 +295,16 @@ func (c *Core) ChangePassword(oldPassword, newPassword string) error {
 	return nil
 }
 
-func opCtx(parent context.Context) (context.Context, context.CancelFunc) {
+// opCtx — контекст пользовательской операции: таймаут opTimeout и отмена при блокировке хранилища.
+// Запрос, который внешний сервис уже принял, отменой не отзывается; прерывается ожидание и всё,
+// что операция сделала бы после блокировки.
+func (s *session) opCtx(parent context.Context) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	return context.WithTimeout(parent, opTimeout)
+	ctx, cancel := context.WithTimeout(parent, opTimeout)
+	stop := context.AfterFunc(s.ctx, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 func (c *Core) logf(s *session, accountID, level, source, msg string) {

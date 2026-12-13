@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,12 +339,28 @@ func (r *runtime) refreshSecrets() {
 	var sec []string
 	for _, f := range r.man.Settings {
 		if f.Type == "secret" {
-			if s, ok := r.settings[f.Key].(string); ok && len(s) >= 4 {
+			if s, ok := r.settings[f.Key].(string); ok && len(s) >= minSecretLen {
 				sec = append(sec, s)
 			}
 		}
 	}
 	r.secMu.Lock()
+	// прежние значения остаются маскируемыми: плагин их уже знает
+	for _, old := range r.secrets {
+		dup := false
+		for _, s := range sec {
+			if s == old {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			sec = append(sec, old)
+		}
+	}
+	if len(sec) > maxRememberedSecrets {
+		sec = sec[:maxRememberedSecrets]
+	}
 	r.secrets = sec
 	r.secMu.Unlock()
 }
@@ -353,10 +368,7 @@ func (r *runtime) refreshSecrets() {
 func (r *runtime) redact(s string) string {
 	r.secMu.RLock()
 	defer r.secMu.RUnlock()
-	for _, sec := range r.secrets {
-		s = strings.ReplaceAll(s, sec, "***")
-	}
-	return s
+	return redactSecrets(s, r.secrets)
 }
 
 func (r *runtime) callSettingsCbs() {

@@ -146,6 +146,25 @@ func (s *Store) KVDelete(pluginID, key string) error {
 	return err
 }
 
+// KVPurge одной транзакцией удаляет все ключи pluginID и перечисленные пары (plugin_id, key):
+// либо удаляется всё, либо ничего.
+func (s *Store) KVPurge(pluginID string, pairs ...[2]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM plugin_kv WHERE plugin_id=?", pluginID); err != nil {
+		return err
+	}
+	for _, p := range pairs {
+		if _, err := tx.Exec("DELETE FROM plugin_kv WHERE plugin_id=? AND key=?", p[0], p[1]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) KVKeys(pluginID string) ([]string, error) {
 	rows, err := s.db.Query("SELECT key FROM plugin_kv WHERE plugin_id=? ORDER BY key", pluginID)
 	if err != nil {

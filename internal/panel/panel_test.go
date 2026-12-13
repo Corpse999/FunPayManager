@@ -233,7 +233,7 @@ func TestAddAccountRequiresServerAndHidesSecrets(t *testing.T) {
 	n.handle(nodeapi.MAccountsUpdate, func(p json.RawMessage) (any, string) {
 		return accounts.Public{ID: "new1", Name: "Новое имя"}, ""
 	})
-	upd, err := e.p.UpdateAccount(bg, AccountInput{ID: "new1", Name: "Новое имя", ServerID: "ignored"})
+	upd, err := e.p.UpdateAccount(bg, AccountInput{ID: "new1", Name: "Новое имя", ServerID: n.id})
 	if err != nil || upd.Name != "Новое имя" || upd.ServerID != n.id {
 		t.Fatalf("UpdateAccount: %+v %v", upd, err)
 	}
@@ -757,11 +757,46 @@ func TestMigrateWithDeletedPendingServer(t *testing.T) {
 	if err != nil || res.Moved != 1 || len(res.Errors) != 0 {
 		t.Fatalf("result: %+v %v", res, err)
 	}
-	if len(b.callsOf(nodeapi.MAccountsImport)) != 0 {
-		t.Fatal("import не должен вызываться: аккаунт уже на ноде")
+	// локальная копия удаляется только после import на выбранный сервер (он идемпотентен по ID),
+	// а не по ответу ноды, что аккаунт у неё уже есть
+	if len(b.callsOf(nodeapi.MAccountsImport)) != 1 {
+		t.Fatal("ожидался ровно один import на выбранный сервер")
 	}
 	if left, _ := e.p.LegacyAccounts(); len(left) != 0 {
 		t.Fatal("локальная копия должна быть удалена")
+	}
+}
+
+// Отметка переноса указывает на удалённый сервер, а аккаунт с тем же ID заявляет другая нода (не та,
+// на которую переносят): локальная копия по такому ответу не удаляется, и вторая копия не создаётся.
+func TestMigrateDeletedPendingServerFoundElsewhere(t *testing.T) {
+	e := newEnv(t)
+	a := e.addNode("Альфа")
+	b := e.addNode("Бета")
+	c := e.addNode("Гамма")
+	e.waitOnline(a)
+	e.waitOnline(b)
+	e.waitOnline(c)
+	s := e.p.current()
+	acc, _ := s.accs.Add(accounts.Account{Name: "Акк", GoldenKey: "goldenkeyone1234567890"})
+	c.setAccounts(acc.ID)
+	s.mmu.Lock()
+	_ = s.setPending(acc.ID, a.id)
+	s.mmu.Unlock()
+	if err := e.p.DeleteServer(a.id); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	b.handle(nodeapi.MAccountsImport, importHandler(map[string]accounts.Public{}, &mu))
+	res, err := e.p.MigrateAccounts(bg, b.id, []string{acc.ID})
+	if err != nil || res.Moved != 0 || len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "Гамма") {
+		t.Fatalf("result: %+v %v", res, err)
+	}
+	if len(b.callsOf(nodeapi.MAccountsImport)) != 0 {
+		t.Fatal("import не должен вызываться: аккаунт заявлен другим сервером")
+	}
+	if left, _ := e.p.LegacyAccounts(); len(left) != 1 {
+		t.Fatal("локальная копия не должна удаляться по ответу другой ноды")
 	}
 }
 
@@ -1053,5 +1088,77 @@ func TestClearLogs(t *testing.T) {
 	n2.handle(nodeapi.MLogsClear, func(json.RawMessage) (any, string) { return nil, "диск заполнен" })
 	if err := e.p.ClearLogs(bg, n2.id); err == nil || err.Error() != "Сервер «B»: диск заполнен" {
 		t.Fatalf("ошибка ноды: %v", err)
+	}
+}
+
+// Один и тот же ID аккаунта заявили два сервера: панель не выбирает ни один (порядок подключения
+// ничего не доказывает), блокирует действия и не принимает события этого аккаунта ни от кого.
+func TestAccountIDCollisionBlocksRoutingAndEvents(t *testing.T) {
+	e := newEnv(t)
+	n1 := e.addNode("Первый")
+	n2 := e.addNode("Второй")
+	n1.setAccounts("dup", "own1")
+	n2.setAccounts("dup")
+	e.waitOnline(n1)
+	e.waitOnline(n2)
+	_, _ = e.p.ListAccounts(bg) // оба списка прочитаны
+
+	if _, err := e.p.GetChats(bg, "dup"); err == nil || !strings.Contains(err.Error(), "несколькими серверами") {
+		t.Fatalf("ожидалась блокировка коллизии: %v", err)
+	}
+	if len(n1.callsOf(nodeapi.MChatsList))+len(n2.callsOf(nodeapi.MChatsList)) != 0 {
+		t.Fatal("вызов по спорному аккаунту ушёл на сервер")
+	}
+	if _, err := e.p.UpdateAccount(bg, AccountInput{ID: "dup", Name: "x", GoldenKey: "SECRET", ServerID: n1.id}); err == nil {
+		t.Fatal("обновление спорного аккаунта должно блокироваться")
+	}
+	if len(n1.callsOf(nodeapi.MAccountsUpdate))+len(n2.callsOf(nodeapi.MAccountsUpdate)) != 0 {
+		t.Fatal("введённые данные ушли на сервер")
+	}
+
+	from := len(e.ev.snapshot())
+	n2.send(nodeapi.EventFP, `{"account_id":"dup","type":"new_order"}`)
+	n1.send(nodeapi.EventFP, `{"account_id":"dup","type":"new_order"}`)
+	n2.send(nodeapi.EventFP, `{"account_id":"own1","type":"new_order"}`) // чужой аккаунт: n2 его не заявлял
+	n1.send(nodeapi.EventFP, `{"account_id":"own1","type":"marker"}`)
+	e.ev.waitAfter(t, from, "marker", func(x emitted) bool {
+		d, ok := x.data.(core.EventDTO)
+		return ok && d.Type == "marker"
+	})
+	if got := e.ev.count(func(x emitted) bool {
+		d, ok := x.data.(core.EventDTO)
+		return ok && x.name == "fp:event" && d.Type == "new_order"
+	}); got != 0 {
+		t.Fatalf("приняты события спорного или чужого аккаунта: %d", got)
+	}
+
+	// дубликат удалён со второго сервера — аккаунт снова работает через первый
+	n2.setAccounts()
+	n1.handle(nodeapi.MChatsList, func(p json.RawMessage) (any, string) { return []core.ChatDTO{}, "" })
+	if _, err := e.p.ListAccounts(bg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.p.GetChats(bg, "dup"); err != nil {
+		t.Fatalf("после устранения коллизии: %v", err)
+	}
+}
+
+// Введённые для аккаунта данные не уходят на другой сервер, чем тот, для которого открыта форма.
+func TestUpdateAccountServerMismatchRejected(t *testing.T) {
+	e := newEnv(t)
+	n1 := e.addNode("Первый")
+	n2 := e.addNode("Второй")
+	n1.setAccounts("a1")
+	e.waitOnline(n1)
+	e.waitOnline(n2)
+	_, _ = e.p.ListAccounts(bg)
+	if _, err := e.p.UpdateAccount(bg, AccountInput{ID: "a1", Name: "x", GoldenKey: "SECRET", ServerID: n2.id}); err == nil {
+		t.Fatal("ожидался отказ при несовпадении сервера")
+	}
+	if _, err := e.p.UpdateAccount(bg, AccountInput{ID: "a1", Name: "x", GoldenKey: "SECRET"}); err == nil {
+		t.Fatal("ожидался отказ без сервера")
+	}
+	if len(n1.callsOf(nodeapi.MAccountsUpdate)) != 0 {
+		t.Fatal("данные отправлены")
 	}
 }
