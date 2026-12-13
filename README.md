@@ -85,6 +85,9 @@ flowchart LR
 
 Готовые сборки лежат в [Releases](https://github.com/Corpse999/FunPayManager/releases). Собрать самостоятельно:
 
+Панель, собранная из исходников, ждёт на сервере локальный образ ноды, его нужно собрать до установки ноды
+([подробнее](docs/deployment.md#если-панель-собрана-из-исходников)).
+
 ```sh
 # образ ноды (на сервере, нужен Docker)
 docker build -t funpay-manager-node:latest .
