@@ -70,12 +70,24 @@ function CopyBlock(props: {label: string; text: string; short?: boolean}) {
   )
 }
 
+// buildCommand — сборка образа ноды на сервере для панели, собранной из исходников (docs/deployment.md).
+function buildCommand(image: string): string {
+  return [
+    'curl -fsSL https://get.docker.com | sh   # если Docker ещё не установлен',
+    'git clone https://github.com/Corpse999/FunPayManager.git /opt/funpay-src',
+    `cd /opt/funpay-src && docker build -t ${image} .`,
+  ].join('\n')
+}
+
 function SecretPanel(props: {secret: ServerSecret; onClose: () => void}) {
   const s = props.secret
   const auto = s.install_command !== ''
   const buildStep = s.image_from_registry
     ? null
-    : <li>Соберите на сервере образ ноды из исходников: <code>docker build -t {s.image} .</code> (см. docs/deployment.md).</li>
+    : <li>
+        Панель собрана из исходников, поэтому образ ноды нужно собрать на сервере (из того же коммита, что и панель):
+        <CopyBlock label="Сборка образа" text={buildCommand(s.image)} />
+      </li>
   const manual = (
     <>
       <ol className="steps">
