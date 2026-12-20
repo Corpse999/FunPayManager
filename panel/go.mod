@@ -2,6 +2,8 @@ module funpay-manager/panel
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require funpay-manager v0.0.0
 
 // Общий код (internal/) — из корневого модуля этого репозитория.

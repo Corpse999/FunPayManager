@@ -2,6 +2,8 @@ module funpay-manager
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
 	github.com/dop251/goja v0.0.0-20261108153707-d8dfb4d8b999

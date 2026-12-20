@@ -3,7 +3,7 @@
 #   docker build -t funpay-manager-node:latest --build-arg VERSION=1.0.0 .
 
 # Сборка идёт на платформе сборщика с кросс-компиляцией под целевую (linux/amd64, linux/arm64): без эмуляции QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.26.1-alpine3.23 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine3.24 AS build
 ARG VERSION=dev
 ARG TARGETOS=linux
 ARG TARGETARCH
