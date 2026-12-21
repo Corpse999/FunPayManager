@@ -150,6 +150,9 @@ type LotSaveParams struct {
 	LotID      int64          `json:"lot_id"`
 	CategoryID int64          `json:"category_id"`
 	Values     map[string]any `json:"values"`
+	// Base — значения этих же полей на момент открытия формы. Если на сайте уже другое, нода вернёт конфликт.
+	// Старые панели его не присылают (nil): тогда проверки нет.
+	Base map[string]any `json:"base,omitempty"`
 }
 
 type PluginSettingsParams struct {

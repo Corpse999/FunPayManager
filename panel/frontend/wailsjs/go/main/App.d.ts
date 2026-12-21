@@ -92,7 +92,7 @@ export function ReloadPlugins(arg1:string):Promise<Array<plugins.PluginInfo>>;
 
 export function RenderPluginTab(arg1:string,arg2:string,arg3:string):Promise<string>;
 
-export function SaveLot(arg1:string,arg2:number,arg3:number,arg4:Record<string, any>):Promise<core.SaveLotResult>;
+export function SaveLot(arg1:string,arg2:number,arg3:number,arg4:Record<string, any>,arg5:Record<string, any>):Promise<core.SaveLotResult>;
 
 export function SendMessage(arg1:string,arg2:number,arg3:string):Promise<void>;
 

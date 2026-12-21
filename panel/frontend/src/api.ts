@@ -49,8 +49,8 @@ export const api = {
   getLots: (acc: string) => c<Lot[]>(App.GetLots(acc)),
   getLotForm: (acc: string, id: number) => c<LotForm>(App.GetLotForm(acc, id)),
   getNewLotForm: (acc: string, node: number) => c<LotForm>(App.GetNewLotForm(acc, node)),
-  saveLot: (acc: string, lot: number, node: number, values: Record<string, string | boolean | string[]>) =>
-    c<SaveLotResult>(App.SaveLot(acc, lot, node, values)),
+  saveLot: (acc: string, lot: number, node: number, values: Record<string, string | boolean | string[]>, base: Record<string, string | boolean | string[]>) =>
+    c<SaveLotResult>(App.SaveLot(acc, lot, node, values, base)),
   deleteLot: (acc: string, lot: number) => App.DeleteLot(acc, lot),
   raiseLots: (acc: string, node: number) => c<RaiseResult>(App.RaiseLots(acc, node)),
 

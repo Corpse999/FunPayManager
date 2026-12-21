@@ -6,6 +6,9 @@ import type {Lot, LotForm} from './types'
 
 type FieldValue = string | boolean | string[]
 
+const sameValue = (a: FieldValue, b: FieldValue): boolean =>
+  Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => x === b[i]) : a === b
+
 const asStr = (v: FieldValue | undefined): string => (typeof v === 'string' ? v : '')
 
 function LotEditor(props: {
@@ -19,6 +22,7 @@ function LotEditor(props: {
   const app = useApp()
   const [form, setForm] = useState<LotForm | null>(null)
   const [values, setValues] = useState<Record<string, FieldValue>>({})
+  const [initial, setInitial] = useState<Record<string, FieldValue>>({})
   const [loadError, setLoadError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [message, setMessage] = useState('')
@@ -32,10 +36,11 @@ function LotEditor(props: {
       setForm(f)
       const v: Record<string, FieldValue> = {}
       for (const fl of f.fields) {
-        if (fl.type === 'hidden') continue
+        if (fl.type === 'hidden' || fl.name in v) continue // при повторе имени нода работает с первым полем
         v[fl.name] = fl.type === 'checkbox' ? fl.checked : fl.multiple ? [...fl.values] : fl.value
       }
       setValues(v)
+      setInitial(v)
     }).catch(e => alive && setLoadError(errMsg(e)))
     return () => {
       alive = false
@@ -47,8 +52,17 @@ function LotEditor(props: {
     setBusy(true)
     setMessage('')
     setFieldErrors({})
+    // Отправляем только изменённое вместе с исходными значениями: остальное на сайте могло поменяться,
+    // пока форма открыта (например, проданные ключи автовыдачи).
+    const changed: Record<string, FieldValue> = {}
+    const base: Record<string, FieldValue> = {}
+    for (const k of Object.keys(values)) {
+      if (sameValue(values[k], initial[k])) continue
+      changed[k] = values[k]
+      base[k] = initial[k]
+    }
     try {
-      const r = await api.saveLot(props.accountId, form.lot_id, form.node_id, values)
+      const r = await api.saveLot(props.accountId, form.lot_id, form.node_id, changed, base)
       if (r.ok) {
         app.toast('success', 'Лот сохранён')
         props.onSaved()

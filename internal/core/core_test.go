@@ -326,6 +326,10 @@ func TestWorkerOnlineAndEvents(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	site.set("-", "runner_poll2.json")
 	waitFor(t, "message events", func() bool { return len(rec.pluginEvents("message")) >= 2 })
+	// события заказов того же опроса рассылаются после сообщений
+	waitFor(t, "order events", func() bool {
+		return len(rec.pluginEvents("order")) > 0 && len(rec.pluginEvents("orders_counters")) > 0 && len(rec.pluginEvents("chats_changed")) > 0
+	})
 
 	var found bool
 	for _, e := range rec.pluginEvents("message") {

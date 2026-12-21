@@ -45,7 +45,8 @@ func (e *rtEnv) rpc(method string, params any) (json.RawMessage, error) {
 func (e *rtEnv) notify(method string, params any) { e.notifyFn(method, params) }
 
 func (e *rtEnv) log(_ string, level, msg string) {
-	e.notify("log", map[string]string{"level": level, "msg": e.redact(msg)})
+	msg = clipText(e.redact(msg)) // текст исключения плагина может быть любой длины
+	e.notify("log", map[string]string{"level": level, "msg": msg})
 }
 
 func (e *rtEnv) redact(s string) string {

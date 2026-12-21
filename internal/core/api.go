@@ -496,8 +496,10 @@ func (c *Core) GetNewLotForm(ctx context.Context, accountID string, nodeID int64
 
 // SaveLot применяет values к свежей форме лота (lotID>0) или новой формы категории nodeID и сохраняет.
 // Значения: строка (text/textarea/select/radio), bool (checkbox), массив строк (select multiple).
+// base — исходные значения тех же полей: если на сайте значение уже другое, лот не сохраняется (иначе, например,
+// вернулись бы проданные ключи автовыдачи). nil — без проверки (старая панель).
 // Скрытые поля формы с фронтенда не принимаются. Отказ сайта возвращается в результате, а не как ошибка.
-func (c *Core) SaveLot(ctx context.Context, accountID string, lotID, nodeID int64, values map[string]any) (*SaveLotResult, error) {
+func (c *Core) SaveLot(ctx context.Context, accountID string, lotID, nodeID int64, values, base map[string]any) (*SaveLotResult, error) {
 	s, err := c.need()
 	if err != nil {
 		return nil, err
@@ -529,13 +531,22 @@ func (c *Core) SaveLot(ctx context.Context, accountID string, lotID, nodeID int6
 	bad := func(name string) (*SaveLotResult, error) {
 		return &SaveLotResult{Message: "Недопустимое значение", FieldErrors: map[string]string{name: "Недопустимое значение"}}, nil
 	}
+	conflicts := map[string]string{}
 	for name, v := range values {
 		fl, ok := fields[name]
+		if base != nil && (!ok || fl.Type == funpay.FieldHidden) {
+			conflicts[name] = "Поля больше нет в форме"
+			continue
+		}
 		if !ok || fl.Type == funpay.FieldHidden {
 			continue
 		}
 		if sameValue(fl, v) {
 			continue // значение не менялось (в т.ч. пустой radio): форма сохранится как есть
+		}
+		if base != nil && !unchangedSince(fl, base[name]) {
+			conflicts[name] = "Значение на сайте изменилось"
+			continue
 		}
 		var serr error
 		switch x := v.(type) {
@@ -577,6 +588,10 @@ func (c *Core) SaveLot(ctx context.Context, accountID string, lotID, nodeID int6
 		if serr != nil {
 			return bad(name)
 		}
+	}
+	if len(conflicts) > 0 {
+		return &SaveLotResult{Message: "Лот изменился на сайте, пока вы его редактировали. Ничего не сохранено: откройте лот заново и повторите правку",
+			FieldErrors: conflicts}, nil
 	}
 	err = cl.SaveLot(ctx, f)
 	var lse *funpay.LotSaveError
@@ -824,6 +839,14 @@ func (c *Core) RecentLogs(limit int) ([]LogDTO, error) {
 		out = append(out, LogDTO{ID: e.ID, TS: e.TS.UnixMilli(), AccountID: e.AccountID, Level: e.Level, Source: e.Source, Message: e.Message})
 	}
 	return out, nil
+}
+
+// unchangedSince — осталось ли поле таким, каким его видел пользователь при открытии формы.
+func unchangedSince(fl funpay.FormField, base any) bool {
+	if s, ok := base.(string); ok && s == "" && fl.Type == funpay.FieldRadio {
+		return fl.Value == "" // sameValue считает пустой radio «не менять», здесь важно, что вариант появился
+	}
+	return sameValue(fl, base)
 }
 
 // sameValue — равно ли присланное значение текущему значению поля формы.

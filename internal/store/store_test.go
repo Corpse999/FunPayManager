@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -203,5 +204,68 @@ func TestKVPurge(t *testing.T) {
 	}
 	if !has("p", "a") || !has("p", "b") || !has("sys:settings", "p") || !has("sys:enabled", "p") {
 		t.Fatal("частичное удаление: транзакция не откатилась")
+	}
+}
+
+// Шум плагина не вытесняет ни записи о его действиях, ни сообщения других плагинов и не скрывает их в выдаче.
+func TestPluginNoiseKeepsActionsAndOthers(t *testing.T) {
+	s, _ := open(t)
+	_ = s.AppendLog("a", "info", ActionSourcePrefix+"spam", "отправил сообщение")
+	_ = s.AppendLog("", "info", PluginSourcePrefix+"other", "важное")
+	for i := 0; i < PluginLogLimit+100; i++ {
+		_ = s.AppendLog("", "info", PluginSourcePrefix+"spam", "x")
+	}
+	find := func(ls []LogEntry, source string) bool {
+		for _, l := range ls {
+			if l.Source == source {
+				return true
+			}
+		}
+		return false
+	}
+	all, err := s.RecentLogs(0)
+	if err != nil || len(all) != PluginLogLimit+1 {
+		t.Fatalf("%d %v", len(all), err)
+	}
+	if !find(all, ActionSourcePrefix+"spam") || !find(all, PluginSourcePrefix+"other") {
+		t.Fatal("записи вытеснены шумом")
+	}
+	few, err := s.RecentLogs(100)
+	if err != nil || len(few) != 100 || !find(few, ActionSourcePrefix+"spam") || !find(few, PluginSourcePrefix+"other") {
+		t.Fatalf("запись не видна среди последних записей: %d %v", len(few), err)
+	}
+	for i := 1; i < len(few); i++ {
+		if few[i].ID >= few[i-1].ID {
+			t.Fatal("нарушен порядок: новые первыми")
+		}
+	}
+}
+
+// Множество действий одного плагина не скрывает записи приложения; огромные старые записи отдаются обрезанными.
+func TestRecentLogsSharesAndClips(t *testing.T) {
+	s, _ := open(t)
+	_ = s.AppendLog("", "error", "core", strings.Repeat("я", 100000))
+	for i := 0; i < 300; i++ {
+		_ = s.AppendLog("", "info", ActionSourcePrefix+"spam", "x")
+	}
+	ls, err := s.RecentLogs(90)
+	if err != nil || len(ls) != 90 {
+		t.Fatalf("%d %v", len(ls), err)
+	}
+	if l := ls[len(ls)-1]; l.Source != "core" || len([]rune(l.Message)) != maxShownMessage {
+		t.Fatalf("%s: %d символов", l.Source, len([]rune(l.Message)))
+	}
+}
+
+// Записи приложения не вытесняют действия и сообщения плагинов, даже когда журнал полон.
+func TestAppLogsKeepPluginRecords(t *testing.T) {
+	s, _ := open(t)
+	_ = s.AppendLog("", "info", ActionSourcePrefix+"good", "x")
+	_ = s.AppendLog("", "info", PluginSourcePrefix+"other", "x")
+	for i := 0; i < EventLogLimit+20; i++ {
+		_ = s.AppendLog("", "info", "core", "x")
+	}
+	if n, _ := s.LogCount(); n != EventLogLimit+2 {
+		t.Fatalf("записей %d", n)
 	}
 }

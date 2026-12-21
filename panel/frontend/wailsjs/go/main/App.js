@@ -174,8 +174,8 @@ export function RenderPluginTab(arg1, arg2, arg3) {
   return window['go']['main']['App']['RenderPluginTab'](arg1, arg2, arg3);
 }
 
-export function SaveLot(arg1, arg2, arg3, arg4) {
-  return window['go']['main']['App']['SaveLot'](arg1, arg2, arg3, arg4);
+export function SaveLot(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SaveLot'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function SendMessage(arg1, arg2, arg3) {

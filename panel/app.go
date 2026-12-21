@@ -153,8 +153,8 @@ func (a *App) GetLotForm(accountID string, lotID int64) (*core.LotFormDTO, error
 func (a *App) GetNewLotForm(accountID string, nodeID int64) (*core.LotFormDTO, error) {
 	return a.panel.GetNewLotForm(a.bg(), accountID, nodeID)
 }
-func (a *App) SaveLot(accountID string, lotID, nodeID int64, values map[string]any) (*core.SaveLotResult, error) {
-	return a.panel.SaveLot(a.bg(), accountID, lotID, nodeID, values)
+func (a *App) SaveLot(accountID string, lotID, nodeID int64, values, base map[string]any) (*core.SaveLotResult, error) {
+	return a.panel.SaveLot(a.bg(), accountID, lotID, nodeID, values, base)
 }
 func (a *App) DeleteLot(accountID string, lotID int64) error {
 	return a.panel.DeleteLot(a.bg(), accountID, lotID)

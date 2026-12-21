@@ -23,11 +23,12 @@ type proc struct {
 	man    Manifest
 	folder string
 
-	cmd  *exec.Cmd
-	lim  *limiter
-	pid  int
-	out  chan []byte // исходящие строки (ограниченная очередь)
-	done chan struct{}
+	cmd      *exec.Cmd
+	lim      *limiter
+	pid      int
+	out      chan []byte  // исходящие строки (ограниченная очередь)
+	outBytes atomic.Int64 // суммарный размер строк в out и в незавершённой записи
+	done     chan struct{}
 	// rpcDone закрывается, когда rpcWorker вышел: после этого запросы ребёнка (в т.ч. kv.set)
 	// больше не выполняются, даже начатые до завершения процесса.
 	rpcDone chan struct{}
@@ -56,6 +57,7 @@ type proc struct {
 	hostInflight atomic.Int32
 	refusing     atomic.Int32 // отказы, ожидающие места в очереди ответов
 	rpcQ         chan func()  // последовательная обработка не-Host запросов ребёнка
+	rpcBytes     atomic.Int64 // суммарный размер параметров запросов в rpcQ
 	setMu        sync.Mutex
 	setLatest    []byte
 	setBusy      bool
@@ -77,7 +79,16 @@ const (
 	maxHostInflight = 16
 	// maxRefusing — сколько отказов может одновременно ждать места в очереди ответов. Честный
 	// плагин сюда не упирается: превышение значит, что ребёнок шлёт запросы, не читая ответы.
-	maxRefusing      = 64
+	maxRefusing = 64
+	// maxSmallRequest — предел параметров любого запроса, кроме kv.set (значение до 256 КБ, в JSON длиннее).
+	maxSmallRequest = 64 << 10
+	// maxRPCBytes — предел суммарного размера запросов, ожидающих в rpcQ: очередь ограничена и по числу,
+	// и по памяти, иначе плагин без прав исчерпал бы память ноды.
+	maxRPCBytes = 8 << 20
+	// maxOutBytes — предел суммарного размера строк, которые процесс плагина ещё не прочитал.
+	maxOutBytes = 16 << 20
+	// maxPingStalls — сколько ping подряд может не поместиться в очередь, прежде чем процесс считается зависшим.
+	maxPingStalls    = 3
 	maxStderrLines   = 100
 	maxStderrLineLen = 500
 )
@@ -285,10 +296,7 @@ func (p *proc) stopHard(why string) {
 func (p *proc) stop() {
 	p.stopping.Store(true)
 	if b, err := encodeMsg(msg{M: "shutdown"}); err == nil {
-		select {
-		case p.out <- b:
-		default:
-		}
+		p.enqueue(b)
 	}
 	select {
 	case <-p.done:
@@ -307,7 +315,9 @@ func (p *proc) writeLoop(w io.WriteCloser) {
 	for {
 		select {
 		case b := <-p.out:
-			if _, err := w.Write(b); err != nil {
+			_, err := w.Write(b)
+			p.outBytes.Add(-int64(len(b)))
+			if err != nil {
 				return
 			}
 		case <-p.done:
@@ -384,23 +394,47 @@ func (p *proc) enqueue(b []byte) bool {
 		return false
 	default:
 	}
+	if !p.reserveOut(b) {
+		return false
+	}
 	select {
 	case p.out <- b:
 		return true
 	default:
+		p.outBytes.Add(-int64(len(b)))
 		return false
 	}
 }
 
+// reserveOut учитывает строку в бюджете исходящей очереди; false — бюджет исчерпан.
+func (p *proc) reserveOut(b []byte) bool {
+	if n := int64(len(b)); p.outBytes.Add(n) > maxOutBytes {
+		p.outBytes.Add(-n)
+		return false
+	}
+	return true
+}
+
 func (p *proc) enqueueWait(b []byte, d time.Duration) bool {
+	deadline := time.NewTimer(d)
+	defer deadline.Stop()
+	for !p.reserveOut(b) {
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-p.done:
+			return false
+		case <-deadline.C:
+			return false
+		}
+	}
 	select {
 	case p.out <- b:
 		return true
 	case <-p.done:
-		return false
-	case <-time.After(d):
-		return false
+	case <-deadline.C:
 	}
+	p.outBytes.Add(-int64(len(b)))
+	return false
 }
 
 // request отправляет запрос и ждёт ответа.
@@ -442,7 +476,7 @@ func (p *proc) request(method string, params any, timeout time.Duration) (json.R
 	case r := <-ch:
 		if r.E != "" {
 			// текст ошибки пишет недоверенный ребёнок и уходит в GUI и журнал
-			return nil, errors.New(p.m.redactFor(p.man.ID, r.E))
+			return nil, errors.New(clipText(p.m.redactFor(p.man.ID, r.E)))
 		}
 		return r.P, nil
 	case <-p.done:
@@ -473,13 +507,22 @@ func (p *proc) requestKill(method string, params any) (json.RawMessage, error) {
 func (p *proc) pingLoop() {
 	t := time.NewTicker(p.m.pingInterval)
 	defer t.Stop()
+	stalls := 0
 	for {
 		select {
 		case <-p.done:
 			return
 		case <-t.C:
-			if _, err := p.requestKill("ping", nil); err != nil && !p.alive() {
+			_, err := p.requestKill("ping", nil)
+			if err != nil && !p.alive() {
 				return
+			}
+			// очередь к процессу стоит: он не читает сообщения, и ping до него не доходит
+			if !errors.Is(err, errQueueFull) {
+				stalls = 0
+			} else if stalls++; stalls >= maxPingStalls {
+				p.m.logPlugin(p.man.ID, "error", "процесс плагина не читает сообщения, перезапуск")
+				p.kill("процесс не отвечает")
 			}
 		}
 	}
@@ -607,6 +650,16 @@ func (p *proc) route(m msg) error {
 	if _, ok := methodPerm[m.M]; !ok && m.M != "log" {
 		return fmt.Errorf("неизвестный метод %q", m.M)
 	}
+	m.E = "" // у запроса текста ошибки нет: не держим его в очереди в обход лимитов размера
+	if m.M != "kv.set" && len(m.P) > maxSmallRequest {
+		if m.M == "log" {
+			p.enqueueRPC(0, func() {
+				p.doLog("warn", "слишком длинная запись журнала отброшена")
+			})
+		}
+		p.refuse(m.ID, "слишком большой запрос")
+		return nil
+	}
 	switch m.M {
 	case "chats.send", "chats.list", "lots.list", "orders.replyReview", "orders.review":
 		if perm := methodPerm[m.M]; !p.man.Has(perm) {
@@ -624,14 +677,25 @@ func (p *proc) route(m msg) error {
 		}()
 		return nil
 	}
-	select {
-	case p.rpcQ <- func() { p.handle(m) }:
-	default:
-		if m.ID != 0 {
-			p.refuse(m.ID, "приложение перегружено")
-		} // уведомления при перегрузке отбрасываются
+	if !p.enqueueRPC(int64(len(m.P)), func() { p.handle(m) }) {
+		p.refuse(m.ID, "приложение перегружено") // уведомления (ID == 0) при перегрузке отбрасываются
 	}
 	return nil
+}
+
+// enqueueRPC ставит обработку запроса в очередь; false — очередь полна по числу или по объёму (size байт).
+func (p *proc) enqueueRPC(size int64, f func()) bool {
+	if p.rpcBytes.Add(size) > maxRPCBytes {
+		p.rpcBytes.Add(-size)
+		return false
+	}
+	select {
+	case p.rpcQ <- func() { defer p.rpcBytes.Add(-size); f() }:
+		return true
+	default:
+		p.rpcBytes.Add(-size)
+		return false
+	}
 }
 
 // refuse отвечает отказом, не блокируя readLoop. Число ожидающих отказов ограничено: при
@@ -734,6 +798,14 @@ func (p *proc) handleHost(m msg) {
 	}
 	if err := json.Unmarshal(m.P, &a); err != nil || a.AccountID == "" || len(a.AccountID) > 100 {
 		p.respond(m.ID, nil, "некорректные аргументы")
+		return
+	}
+	write := m.M == "chats.send" || m.M == "orders.replyReview"
+	if ok, warn := p.m.hostLim.allow(p.man.ID, a.AccountID, write, time.Now()); !ok {
+		if warn {
+			p.m.logPlugin(p.man.ID, "warn", "превышена частота запросов к аккаунтам, лишние отклоняются ("+m.M+")")
+		}
+		p.respond(m.ID, nil, "слишком частые запросы, повторите позже")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithValue(p.ctx, ctxKey{}, p.man.ID), 45*time.Second) // меньше таймаута ребёнка (60 с): дублей при повторе нет
@@ -863,9 +935,6 @@ func (p *proc) doLog(level, msg string) {
 	p.rlMu.Unlock()
 	if !ok {
 		return
-	}
-	if len(msg) > maxLogMsg {
-		msg = strings.ToValidUTF8(msg[:maxLogMsg], "") + "…"
 	}
 	p.m.logPlugin(p.man.ID, level, msg)
 }

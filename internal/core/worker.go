@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"regexp"
 	"sync"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 )
 
 const profileRefresh = 10 * time.Minute
+
+// orderRefRe — номер заказа в тексте: так выглядят уведомления FunPay о заказах.
+var orderRefRe = regexp.MustCompile(`#[A-Za-z0-9]{6,12}`)
 
 type worker struct {
 	c    *Core
@@ -27,7 +31,11 @@ type worker struct {
 	status AccountStatus
 
 	lastClientLog string
+	orderChecks   int // сверок превью с историей за текущий опрос (только горутина run)
 }
+
+// maxOrderChecks — предел таких сверок за опрос: их вызывает текст покупателя, а запросы идут последовательно.
+const maxOrderChecks = 5
 
 // clientLog пишет предупреждения клиента (пропущенные битые элементы) в журнал; повторы подряд подавляются.
 func (w *worker) clientLog(format string, args ...any) {
@@ -248,6 +256,7 @@ func (w *worker) run(ctx context.Context) {
 			c.logf(w.s, w.acc.ID, "info", "account", "соединение восстановлено")
 			hadError = false
 		}
+		w.orderChecks = 0
 		for _, ev := range evs {
 			w.handleEvent(ctx, cl, ev)
 		}
@@ -301,11 +310,20 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 // fullMessage возвращает сообщение с достоверным авторством. Poll уже подгружает последние сообщения
 // из истории (MineKnown=true); для остальных (превью) пробуем дотянуть историю сами.
 // Если авторство определить не удалось, MineKnown остаётся false.
+// Превью, похожее на уведомление о заказе («…#ABC12345»), тоже сверяется с историей: только она отличает
+// уведомление FunPay от такого же текста, набранного покупателем.
 func (w *worker) fullMessage(ctx context.Context, cl *funpay.Client, ev funpay.Event) funpay.Message {
 	m := *ev.Message
 	m.ChatID = ev.ChatID
-	if m.MineKnown {
+	fromHistory := m.AuthorID != 0 || m.System
+	if m.MineKnown && (fromHistory || !orderRefRe.MatchString(m.Text)) {
 		return m
+	}
+	if m.MineKnown {
+		if w.orderChecks >= maxOrderChecks {
+			return m // system останется false: уведомлением это никто не посчитает
+		}
+		w.orderChecks++
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

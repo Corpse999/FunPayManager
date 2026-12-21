@@ -122,8 +122,12 @@ func TestAutoresponderPlugin(t *testing.T) {
 	if sent[3] != "acc1|10|Спасибо за ABCD1234: Аккаунт, 100 уровень." {
 		t.Fatalf("%q", sent[3])
 	}
-	// 6. системное уведомление из превью (system=false, автор — покупатель) распознаётся по тексту
+	// 6. превью без истории (system=false) мог набрать сам покупатель: на «оплату» и «подтверждение» не отвечаем
+	preview(10, "Вася", "Покупатель Вася оплатил заказ #FAKE0001. Лот.")
+	e.waitLog("autoresponder", "#FAKE0001 не подтверждено историей чата")
 	preview(10, "Вася", "Покупатель Вася подтвердил успешное выполнение заказа #ABCD1234 и отправил деньги продавцу Me.")
+	e.waitLog("autoresponder", "#ABCD1234 не подтверждено историей чата")
+	msg(10, "FunPay", "Покупатель Вася подтвердил успешное выполнение заказа #ABCD1234 и отправил деньги продавцу Me.", false, true)
 	sent = waitSent(5)
 	if sent[4] != "acc1|10|Подтверждено ABCD1234, Вася" {
 		t.Fatalf("%q", sent[4])
@@ -316,5 +320,30 @@ func TestAutoresponderReviewReply(t *testing.T) {
 		if strings.HasPrefix(l, "error") {
 			t.Fatalf("ошибка в журнале плагина: %s", l)
 		}
+	}
+}
+
+// Повторный вызов продавца из того же чата не шлёт новых уведомлений; другой чат — отдельно.
+func TestAutoresponderCallCooldown(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	installAutoresponder(t, e, map[string]any{"delay_sec": 0.0, "greet_enabled": false})
+	e.waitLog("autoresponder", "известных чатов отмечено")
+	call := func(chat, id int) {
+		e.mgr.Dispatch(Event{Type: "message", AccountID: "acc1", Data: map[string]any{
+			"chatId": chat, "messageId": id, "text": "!продавец", "author": "Коля", "isMine": false, "authorId": 7}})
+	}
+	for i := 0; i < 10; i++ {
+		call(20, 100+i)
+	}
+	call(21, 200)
+	e.waitLog("autoresponder", "вызвал продавца в чате 21")
+	n := 0
+	for _, l := range e.logs("autoresponder") {
+		if strings.Contains(l, "вызвал продавца в чате 20") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("уведомлений из чата 20: %d", n)
 	}
 }

@@ -149,9 +149,10 @@ export function PluginTabView(props: {serverId: string; pluginId: string; tabId:
   return (
     <div className="page">
       <div className="page-head">
-        <h2>{props.title}</h2>
+        <h2><bdi>{props.title}</bdi></h2>
         <button className="btn" onClick={render}>Обновить</button>
       </div>
+      <p className="plugin-note">Эту вкладку показывает плагин <b>{props.pluginId}</b>, а не FunPay Manager. Не вводите здесь golden_key, SECRET_KEY и пароли.</p>
       {error && <div className="error-box">{error}</div>}
       {!tree && !error && <Empty>Загрузка…</Empty>}
       {tree && <Node n={tree} values={values} setValue={(id, v) => setValues(p => ({...p, [id]: v}))} act={act} busy={busy} />}

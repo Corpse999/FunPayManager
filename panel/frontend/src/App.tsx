@@ -221,11 +221,14 @@ function Main(props: {onLocked: (notice?: string) => void}) {
             <NavItem id="servers" label="Серверы" view={view} setView={setView} />
             <NavItem id="accounts" label="Аккаунты" view={view} setView={setView} />
             <NavItem id="plugins" label="Плагины" view={view} setView={setView} />
-            {tabs.map(t => (
-              <NavItem key={tabKey(t)} id={tabKey(t)} label={multiServer && serverName(t.server_id) ? `${t.title} · ${serverName(t.server_id)}` : t.title} view={view} setView={setView} />
-            ))}
             <NavItem id="log" label="Журнал" view={view} setView={setView} />
             <NavItem id="settings" label="Настройки" view={view} setView={setView} />
+            {/* Название вкладки задаёт плагин, поэтому рядом всегда его id: вкладка не должна сойти за раздел приложения. */}
+            {tabs.length > 0 && <div className="nav-group"><span className="nav-label">Вкладки плагинов</span></div>}
+            {tabs.map(t => (
+              <NavItem key={tabKey(t)} id={tabKey(t)} label={t.title} view={view} setView={setView}
+                owner={`плагин ${t.plugin_id}` + (multiServer && serverName(t.server_id) ? ` · ${serverName(t.server_id)}` : '')} />
+            ))}
           </nav>
           <main className="content">
             {view === 'chats' && <ChatsView />}
@@ -246,7 +249,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
   )
 }
 
-function NavItem(props: {id: string; label: string; view: string; setView: (v: string) => void; unread?: number}) {
+function NavItem(props: {id: string; label: string; view: string; setView: (v: string) => void; unread?: number; owner?: string}) {
   const icon = props.id.startsWith('tab:') ? 'tab' : props.id
   const paths: Record<string, React.ReactNode> = {
     chats: <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 9 9 0 0 1-4-.9L3 21l1.9-5.5a9 9 0 0 1-.9-4A8.4 8.4 0 0 1 12.5 3h.5a8.4 8.4 0 0 1 8 8z" />,
@@ -258,11 +261,11 @@ function NavItem(props: {id: string; label: string; view: string; setView: (v: s
     log: <><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7" /></>,
     settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /><circle cx="12" cy="12" r="8" /></>,
   }
-  const accessibleLabel = props.unread ? `${props.label}, непрочитанных: ${props.unread}` : props.label
+  const accessibleLabel = props.unread ? `${props.label}, непрочитанных: ${props.unread}` : props.owner ? `${props.owner}: ${props.label}` : props.label
   return (
     <button type="button" className={'nav-item' + (icon === 'tab' ? ' plugin-tab' : '') + (props.view === props.id ? ' active' : '')} onClick={() => props.setView(props.id)} title={accessibleLabel} aria-label={accessibleLabel} aria-current={props.view === props.id ? 'page' : undefined}>
       <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[icon]}</svg>
-      <span className="nav-label">{props.label}</span>
+      <span className="nav-label"><bdi>{props.label}</bdi>{props.owner && <span className="nav-owner">{props.owner}</span>}</span>
       {!!props.unread && <span className="badge">{props.unread}</span>}
     </button>
   )

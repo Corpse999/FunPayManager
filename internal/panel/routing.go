@@ -12,6 +12,7 @@ import (
 	"funpay-manager/internal/core"
 	"funpay-manager/internal/nodeapi"
 	"funpay-manager/internal/plugins"
+	"funpay-manager/internal/store"
 )
 
 var errNoAccount = errors.New("Аккаунт не найден")
@@ -409,10 +410,10 @@ func (p *Panel) GetNewLotForm(ctx context.Context, accountID string, categoryID 
 	return out, nil
 }
 
-func (p *Panel) SaveLot(ctx context.Context, accountID string, lotID, categoryID int64, values map[string]any) (*core.SaveLotResult, error) {
+func (p *Panel) SaveLot(ctx context.Context, accountID string, lotID, categoryID int64, values, base map[string]any) (*core.SaveLotResult, error) {
 	out := &core.SaveLotResult{}
 	if err := p.callAccount(ctx, accountID, nodeapi.MLotsSave,
-		nodeapi.LotSaveParams{AccountID: accountID, LotID: lotID, CategoryID: categoryID, Values: values}, out); err != nil {
+		nodeapi.LotSaveParams{AccountID: accountID, LotID: lotID, CategoryID: categoryID, Values: values, Base: base}, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -549,13 +550,18 @@ func (p *Panel) RecentLogs(ctx context.Context, limit int) ([]LogEntry, error) {
 		limit = maxLogs
 	}
 	conns := s.onlineConns()
-	lists, _ := forEach(conns, func(c *connector) ([]core.LogDTO, error) {
+	lists, errs := forEach(conns, func(c *connector) ([]core.LogDTO, error) {
 		var l []core.LogDTO
 		err := c.call(ctx, nodeapi.MLogsRecent, nodeapi.LogsParams{Limit: limit}, &l)
 		return l, err
 	})
 	out := []LogEntry{}
 	for i, c := range conns {
+		if errs[i] != nil { // пустой журнал без объяснения выглядел бы как «ничего не происходило»
+			out = append(out, LogEntry{TS: nowMs(), Level: "error", Source: "panel", ServerID: c.id, ServerName: c.serverName(),
+				Message: "Не удалось получить журнал: " + truncate(wrapRemote(errs[i], nil).Error(), 500)})
+			continue
+		}
 		for _, e := range lists[i] {
 			out = append(out, LogEntry{ID: e.ID, TS: e.TS, AccountID: e.AccountID, Level: e.Level, Source: e.Source,
 				Message: truncate(e.Message, 2000), ServerID: c.id, ServerName: c.serverName()})
@@ -567,8 +573,19 @@ func (p *Panel) RecentLogs(ctx context.Context, limit int) ([]LogEntry, error) {
 		}
 		return out[i].ID > out[j].ID
 	})
-	if len(out) > limit {
-		out = out[:limit]
+	return trimLogs(out, limit), nil
+}
+
+// trimLogs оставляет limit записей из отсортированного списка. Как и на ноде, места делятся поровну между
+// источниками (у каждого сервера свои): шум одного плагина не скрывает события на этом и других серверах.
+func trimLogs(l []LogEntry, limit int) []LogEntry {
+	groups := make([]string, len(l))
+	for i, e := range l {
+		groups[i] = e.ServerID + "|" + store.LogGroup(e.Source)
 	}
-	return out, nil
+	out := make([]LogEntry, 0, min(limit, len(l)))
+	for _, i := range store.FairPick(groups, limit) {
+		out = append(out, l[i])
+	}
+	return out
 }

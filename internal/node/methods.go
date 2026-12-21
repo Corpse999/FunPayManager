@@ -115,7 +115,7 @@ func methods(c *core.Core) map[string]handler {
 			return c.GetNewLotForm(bg, p.AccountID, p.CategoryID)
 		}),
 		nodeapi.MLotsSave: val(func(p nodeapi.LotSaveParams) (*core.SaveLotResult, error) {
-			return c.SaveLot(bg, p.AccountID, p.LotID, p.CategoryID, p.Values)
+			return c.SaveLot(bg, p.AccountID, p.LotID, p.CategoryID, p.Values, p.Base)
 		}),
 		nodeapi.MLotsDelete: act(func(p nodeapi.LotParams) error { return c.DeleteLot(bg, p.AccountID, p.LotID) }),
 		nodeapi.MLotsRaise: val(func(p nodeapi.CategoryParams) (*core.RaiseResult, error) {

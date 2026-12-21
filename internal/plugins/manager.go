@@ -145,6 +145,7 @@ type Manager struct {
 	guiTimeout   time.Duration // таймаут renderTab/tabAction для GUI
 	testNet      *testNet      // только тесты
 	testPurgeErr error         // только тесты: сбой очистки данных плагина
+	hostLim      *hostLimiter  // частота действий плагинов; переживает перезапуск процесса
 
 	// installMu сериализует Install/Delete и не пускает Reload/ReloadAll в середину замены папки.
 	// Порядок захвата: installMu, затем mu.
@@ -198,11 +199,22 @@ func NewManager(o Options) (*Manager, error) {
 		m.backoff = time.Second
 	}
 	m.guiTimeout = 3 * time.Second
+	m.hostLim = newHostLimiter()
 	return m, nil
 }
 
+// logPlugin — единая точка записи в журнал от имени плагина: секреты вырезаются, длина ограничивается
+// (огромные записи не дали бы панели загрузить журнал).
 func (m *Manager) logPlugin(id, level, msg string) {
-	_ = m.store.AppendLog("", level, store.PluginSourcePrefix+id, m.redactFor(id, msg))
+	_ = m.store.AppendLog("", level, store.PluginSourcePrefix+id, clipText(m.redactFor(id, msg)))
+}
+
+// clipText обрезает текст от плагина до maxLogMsg байт. Вызывать после вырезания секретов.
+func clipText(s string) string {
+	if len(s) <= maxLogMsg {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxLogMsg], "") + "…"
 }
 
 const (
@@ -555,7 +567,7 @@ func (m *Manager) finishStart(r *startReq) error {
 		return nil
 	}
 	if err != nil {
-		err = errors.New(m.redactFor(e.man.ID, err.Error()))
+		err = errors.New(clipText(m.redactFor(e.man.ID, err.Error())))
 	}
 	if err != nil && !stale {
 		e.loadErr = err.Error()

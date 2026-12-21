@@ -29,14 +29,17 @@ type testNode struct {
 	srv    *http.Server
 }
 
-func newTestNode(t *testing.T) *testNode {
+func newTestNode(t *testing.T) *testNode { return newTestNodeAt(t, "http://127.0.0.1:1") }
+
+// newTestNodeAt — нода, для которой FunPay находится по адресу siteURL.
+func newTestNodeAt(t *testing.T, siteURL string) *testNode {
 	t.Helper()
 	sk, creds, err := nodeapi.NewNode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	hub := NewHub()
-	c, err := core.New(core.Config{Dir: t.TempDir(), Emit: hub.Emit, BaseURL: "http://127.0.0.1:1"})
+	c, err := core.New(core.Config{Dir: t.TempDir(), Emit: hub.Emit, BaseURL: siteURL})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,18 @@ func evilChild(mode string) {
 		out.Write(b)
 		b, _ = encodeMsg(msg{M: "os.exec", P: json.RawMessage(`{}`)})
 		out.Write(b)
+	case "deaf":
+		b, _ := encodeMsg(msg{Re: init.ID})
+		out.Write(b)
+		b, _ = encodeMsg(msg{ID: 1, M: "accounts.list"})
+		for {
+			if _, err := out.Write(b); err != nil {
+				return
+			}
+		}
+	case "mute": // запустился и больше ничего не читает и не пишет
+		b, _ := encodeMsg(msg{Re: init.ID})
+		out.Write(b)
 	case "norights":
 		b, _ := encodeMsg(msg{Re: init.ID})
 		out.Write(b)

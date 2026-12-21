@@ -6,6 +6,7 @@ import (
 
 	"funpay-manager/internal/accounts"
 	"funpay-manager/internal/plugins"
+	"funpay-manager/internal/store"
 )
 
 // host реализует plugins.Host поверх воркеров. Секреты плагинам не отдаются.
@@ -27,7 +28,7 @@ func (h *host) SendMessage(ctx context.Context, accountID string, chatID int64, 
 	if err == nil {
 		source, who := "plugin", "плагин"
 		if id, ok := plugins.PluginIDFromContext(ctx); ok {
-			source, who = "plugin:"+id, "плагин "+id
+			source, who = store.ActionSourcePrefix+id, "плагин "+id
 		}
 		h.c.logf(h.s, accountID, "info", source, who+" отправил сообщение в чат "+strconv.FormatInt(chatID, 10)+" аккаунта "+h.c.accountName(h.s, accountID))
 	}
@@ -39,7 +40,7 @@ func (h *host) ReplyReview(ctx context.Context, accountID, orderID, text string)
 	if err == nil {
 		source, who := "plugin", "плагин"
 		if id, ok := plugins.PluginIDFromContext(ctx); ok {
-			source, who = "plugin:"+id, "плагин "+id
+			source, who = store.ActionSourcePrefix+id, "плагин "+id
 		}
 		h.c.logf(h.s, accountID, "info", source, who+" ответил на отзыв к заказу #"+orderID+" аккаунта "+h.c.accountName(h.s, accountID))
 	}

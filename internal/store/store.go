@@ -4,8 +4,10 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,10 +15,15 @@ import (
 )
 
 const (
+	// EventLogLimit — сколько записей приложения хранит журнал (у плагинов свои лимиты).
 	EventLogLimit = 5000
 	// PluginLogLimit — сколько записей журнала (source "plugin:<id>") суммарно могут занимать плагины.
 	PluginLogLimit     = 2000
 	PluginSourcePrefix = "plugin:"
+	// ActionSourcePrefix — источник записей о действиях плагинов от имени аккаунтов ("action:<id>"). Их пишет
+	// приложение, а не плагин; лимит у них свой, поэтому сообщениями плагина их не вытеснить.
+	ActionSourcePrefix = "action:"
+	ActionLogLimit     = 1000
 )
 
 var ErrNotFound = errors.New("store: не найдено")
@@ -82,6 +89,11 @@ func Open(path string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// Для обрезки журнала при каждой записи. Не миграция: версия схемы не меняется, прежняя версия ноды откроет БД.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS event_log_source ON event_log(source)"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: индекс журнала: %w", err)
 	}
 	return s, nil
 }
@@ -271,7 +283,7 @@ func (s *Store) ListTemplates() ([]Template, error) {
 
 // ---- event_log ----
 
-// AppendLog добавляет запись и обрезает журнал до EventLogLimit последних.
+// AppendLog добавляет запись и обрезает журнал до лимита записей этого вида.
 func (s *Store) AppendLog(accountID, level, source, message string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -284,27 +296,94 @@ func (s *Store) AppendLog(accountID, level, source, message string) error {
 		return err
 	}
 	id, _ := res.LastInsertId()
-	if strings.HasPrefix(source, PluginSourcePrefix) {
-		// Плагины не могут вытеснить из журнала записи приложения.
-		if _, err := tx.Exec(`DELETE FROM event_log WHERE substr(source,1,7)='plugin:' AND id <=
-			(SELECT id FROM event_log WHERE substr(source,1,7)='plugin:' ORDER BY id DESC LIMIT 1 OFFSET ?)`, PluginLogLimit); err != nil {
-			return err
-		}
+	// У сообщений плагинов, записей об их действиях и записей приложения отдельные лимиты: одни не вытесняют другие.
+	switch {
+	case strings.HasPrefix(source, PluginSourcePrefix):
+		err = trimGroup(tx, PluginSourcePrefix, PluginLogLimit)
+	case strings.HasPrefix(source, ActionSourcePrefix):
+		err = trimGroup(tx, ActionSourcePrefix, ActionLogLimit)
+	default:
+		err = trimApp(tx, EventLogLimit)
 	}
-	if _, err := tx.Exec(`DELETE FROM event_log WHERE id <=
-		(SELECT id FROM event_log ORDER BY id DESC LIMIT 1 OFFSET ?)`, EventLogLimit); err != nil {
+	if err != nil {
 		return err
 	}
 	_ = id
 	return tx.Commit()
 }
 
-// RecentLogs возвращает последние limit записей (новые первыми).
-func (s *Store) RecentLogs(limit int) ([]LogEntry, error) {
-	if limit <= 0 || limit > EventLogLimit {
-		limit = EventLogLimit
+// trimGroup оставляет не больше limit записей с источниками prefix*. Лишние удаляются у источника, у которого
+// записей больше всего: шумный плагин вытесняет собственные старые записи, а не записи других плагинов.
+func trimGroup(tx *sql.Tx, prefix string, limit int) error {
+	end := prefix[:len(prefix)-1] + ";" // ';' следует за ':' — диапазон prefix <= source < end идёт по индексу
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM event_log WHERE source>=? AND source<?", prefix, end).Scan(&n); err != nil {
+		return err
 	}
-	rows, err := s.db.Query("SELECT id,ts,account_id,level,source,message FROM event_log ORDER BY id DESC LIMIT ?", limit)
+	if n <= limit {
+		return nil
+	}
+	_, err := tx.Exec(`DELETE FROM event_log WHERE id IN (SELECT id FROM event_log WHERE source=
+		(SELECT source FROM event_log WHERE source>=? AND source<? GROUP BY source ORDER BY COUNT(*) DESC LIMIT 1)
+		ORDER BY id LIMIT ?)`, prefix, end, n-limit)
+	return err
+}
+
+// trimApp оставляет не больше limit записей приложения (всех, кроме plugin: и action:). Подсчёт идёт по индексу,
+// таблица читается, только когда есть что удалять, и только с начала.
+func trimApp(tx *sql.Tx, limit int) error {
+	const app = "NOT (source>='plugin:' AND source<'plugin;') AND NOT (source>='action:' AND source<'action;')"
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM event_log WHERE " + app).Scan(&n); err != nil {
+		return err
+	}
+	if n <= limit {
+		return nil
+	}
+	_, err := tx.Exec("DELETE FROM event_log WHERE id IN (SELECT id FROM event_log WHERE "+app+" ORDER BY id LIMIT ?)", n-limit)
+	return err
+}
+
+// LogGroup — группа записи для FairPick: у каждого плагина свои группы сообщений и действий, у приложения одна общая.
+func LogGroup(source string) string {
+	if strings.HasPrefix(source, PluginSourcePrefix) || strings.HasPrefix(source, ActionSourcePrefix) {
+		return source
+	}
+	return ""
+}
+
+// FairPick выбирает limit записей из списка «новые первыми» (groups — группа каждой записи) и возвращает их
+// индексы по возрастанию. Места делятся между группами поровну, неиспользованное достаётся остальным: группа,
+// в которой записей много, не скрывает записи других.
+func FairPick(groups []string, limit int) []int {
+	idx, rank, seen := make([]int, len(groups)), make([]int, len(groups)), map[string]int{}
+	for i, g := range groups {
+		idx[i], rank[i] = i, seen[g]
+		seen[g]++
+	}
+	if len(idx) > limit {
+		sort.SliceStable(idx, func(a, b int) bool { return rank[idx[a]] < rank[idx[b]] })
+		idx = idx[:limit]
+		sort.Ints(idx)
+	}
+	return idx
+}
+
+// maxShownMessage — сколько символов сообщения отдаётся: в старых журналах есть записи на мегабайты.
+const maxShownMessage = 2000
+
+// RecentLogs возвращает последние записи, не больше limit (новые первыми). Если записей больше, места делятся
+// между приложением и плагинами (FairPick): плагин не может скрыть шумом ни свои действия, ни чужие записи.
+func (s *Store) RecentLogs(limit int) ([]LogEntry, error) {
+	if limit <= 0 {
+		limit = EventLogLimit + PluginLogLimit + ActionLogLimit
+	}
+	ids, err := s.pickLogs(limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT id,ts,account_id,level,source,substr(message,1,?) FROM event_log
+		WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id DESC`, maxShownMessage, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +399,34 @@ func (s *Store) RecentLogs(limit int) ([]LogEntry, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// pickLogs возвращает JSON-массив id записей для RecentLogs.
+func (s *Store) pickLogs(limit int) (string, error) {
+	rows, err := s.db.Query("SELECT id,source FROM event_log INDEXED BY event_log_source ORDER BY +id DESC")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []int64
+	var groups []string
+	for rows.Next() {
+		var id int64
+		var source string
+		if err := rows.Scan(&id, &source); err != nil {
+			return "", err
+		}
+		ids, groups = append(ids, id), append(groups, LogGroup(source))
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	picked := []int64{}
+	for _, i := range FairPick(groups, limit) {
+		picked = append(picked, ids[i])
+	}
+	b, err := json.Marshal(picked)
+	return string(b), err
 }
 
 // ClearLogs удаляет все записи журнала.

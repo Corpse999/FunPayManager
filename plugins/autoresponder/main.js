@@ -13,7 +13,7 @@
 "use strict";
 
 var DAY = 24 * 3600 * 1000;
-var STORE_CHATS = "chats";     // { "acc:chat": {a: последняя активность, g: приветствие, w: «нет на месте», r: {правило: время}} }
+var STORE_CHATS = "chats";     // { "acc:chat": {a: последняя активность, g: приветствие, w: «нет на месте», c: вызов продавца, r: {правило: время}} }
 var STORE_SEEDED = "seeded";   // { accountId: true } — старые чаты отмечены как известные
 var STORE_STATS = "stats";
 var STORE_HISTORY = "history";
@@ -21,6 +21,7 @@ var STORE_NAMES = "usernames"; // { accountId: имя аккаунта на FunP
 var MAX_CHATS = 800;     // лимит значения в storage 256 КБ
 var KEEP_MARKS = 30 * DAY; // сколько помнить сработавшие правила и заказы
 var MAX_HISTORY = 30;
+var CALL_COOLDOWN = 5 * 60 * 1000; // не чаще одного уведомления о вызове продавца на чат
 
 // ---------- утилиты ----------
 
@@ -486,7 +487,8 @@ function onMessage(ev) {
   var ignore = splitList(str("ignore_users")).map(norm);
   // Системное ли сообщение. Если приложение знает автора (authorId > 0), это сообщение человека,
   // и текст «Покупатель X оплатил заказ #…» от покупателя уведомлением не считается.
-  // Только для превью без истории (authorId 0, system false) распознаём уведомление по тексту.
+  // Превью без истории (authorId 0, system false) с текстом уведомления мог набрать и покупатель:
+  // обычным сообщением его не считаем, но и не отвечаем (см. handleSystem).
   var authorId = Number(d.authorId) || 0;
   var sys = null;
   var isSystem = false;
@@ -514,7 +516,9 @@ function onMessage(ev) {
   });
   st.a = now;
 
-  if (p.call) {
+  // повторный вызов из того же чата уведомление не шлёт: иначе покупатель завалит ими продавца
+  if (p.call && !(st.c && now - st.c < CALL_COOLDOWN)) {
+    st.c = now;
     fpm.ui.notify("Покупатель " + (author || "?") + " зовёт продавца (чат " + d.chatId + ")");
     fpm.log.info("покупатель " + author + " вызвал продавца в чате " + d.chatId);
     bump("calls");
@@ -550,13 +554,12 @@ function onMessage(ev) {
   } });
 }
 
-// confirmed — уведомление подтверждено историей чата (system: true). Текст превью без истории
-// покупатель может набрать сам, поэтому на него не отвечаем под отзывом: это публичное действие
-// над заказом из текста, а не сообщение в чат самого покупателя.
+// confirmed — уведомление подтверждено историей чата (system: true). Текст превью без истории покупатель
+// может набрать сам, поэтому на него не отвечаем: иначе продавец подтвердил бы несуществующий заказ.
 function handleSystem(acc, chatId, key, sys, now, confirmed) {
   if (!sys || sys.kind === "other") return;
-  if (sys.kind === "review" && !confirmed) {
-    fpm.log.warn("уведомление об отзыве к заказу #" + sys.order + " не подтверждено историей чата, ответ не опубликован; ответьте вручную");
+  if (!confirmed) {
+    fpm.log.warn("уведомление о заказе #" + sys.order + " не подтверждено историей чата, автоответ не отправлен; проверьте заказ и ответьте вручную");
     return;
   }
   var tpl = sys.kind === "review" ? (anyReviewTemplate() ? "-" : "") : str({ paid: "order_paid_text", confirmed: "order_confirmed_text" }[sys.kind]);

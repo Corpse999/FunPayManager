@@ -109,5 +109,8 @@ func decodeMsg(line []byte) (msg, error) {
 	if err := json.Unmarshal(line, &m); err != nil {
 		return m, fmt.Errorf("некорректное сообщение: %w", err)
 	}
+	// При повторном ключе "p" RawMessage переиспользует прежний буфер: длина мала, а в памяти держится вся строка.
+	// Копия нужна, чтобы лимиты по len(m.P) соответствовали занятой памяти.
+	m.P = bytes.Clone(m.P)
 	return m, nil
 }
