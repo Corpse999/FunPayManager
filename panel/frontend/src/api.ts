@@ -1,7 +1,7 @@
 import * as App from '../wailsjs/go/main/App'
 import type {
   Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, PluginInfo,
-  RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UserStatus,
+  RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UpdateInfo, UserStatus,
 } from './types'
 
 /** Приводит ошибку, пришедшую из Go (строка) или из JS, к тексту для пользователя. */
@@ -73,4 +73,10 @@ export const api = {
 
   legacyAccounts: () => c<AccountPublic[]>(App.LegacyAccounts()),
   migrateAccounts: (serverId: string, ids: string[]) => c<MigrateResult>(App.MigrateAccounts(serverId, ids)),
+
+  appVersion: () => App.AppVersion(),
+  checkUpdate: () => c<UpdateInfo>(App.CheckUpdate()),
+  /** Спрашивает подтверждение, скачивает и ставит обновление. true — приложение перезапускается, false — пользователь отказался. */
+  installUpdate: () => App.InstallUpdate(),
+  openReleasePage: () => App.OpenReleasePage(),
 }

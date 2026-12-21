@@ -3,6 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -11,17 +16,19 @@ import (
 	"funpay-manager/internal/core"
 	"funpay-manager/internal/panel"
 	"funpay-manager/internal/plugins"
+	"funpay-manager/internal/updater"
 )
 
 // App — тонкий слой биндингов Wails: вся логика в internal/panel (ключи нод, проксирование вызовов).
 type App struct {
 	ctx   context.Context
 	panel *panel.Panel
+	upd   *updater.Updater
 }
 
 // NewApp создаёт панель в каталоге данных пользователя.
 func NewApp(dir string) (*App, error) {
-	a := &App{}
+	a := &App{upd: updater.New()}
 	p, err := panel.New(panel.Config{
 		Dir: dir,
 		Emit: func(name string, data any) {
@@ -214,6 +221,63 @@ func (a *App) RecentLogs(limit int) ([]panel.LogEntry, error) {
 // ClearLogs очищает журнал сервера serverID (пустой — всех онлайн-серверов).
 func (a *App) ClearLogs(serverID string) error {
 	return a.panel.ClearLogs(a.bg(), serverID)
+}
+
+// ---- обновления ----
+
+// AppVersion — версия панели ("dev" для сборки из исходников).
+func (a *App) AppVersion() string { return updater.Version }
+
+// CheckUpdate запрашивает последний релиз на GitHub.
+func (a *App) CheckUpdate() (updater.Info, error) { return a.upd.Check(a.bg()) }
+
+// OpenReleasePage открывает в браузере страницу последнего релиза (адрес строится в Go, не приходит из интерфейса).
+func (a *App) OpenReleasePage() {
+	if a.ctx != nil {
+		wruntime.BrowserOpenURL(a.ctx, a.upd.ReleasePage())
+	}
+}
+
+// InstallUpdate после подтверждения в системном диалоге скачивает и устанавливает последнюю версию,
+// затем перезапускает приложение. false без ошибки — пользователь отказался.
+// Подтверждение спрашивает Go, а не страница: вызов из WebView сам по себе обновление не запускает.
+// Ход загрузки приходит событиями "update:progress".
+func (a *App) InstallUpdate() (bool, error) {
+	if a.ctx == nil {
+		return false, errors.New("Окно приложения ещё не готово")
+	}
+	ctx := a.ctx
+	answer, err := wruntime.MessageDialog(ctx, wruntime.MessageDialogOptions{
+		Type:    wruntime.QuestionDialog,
+		Title:   "Обновление FunPay Manager",
+		Message: "Скачать и установить новую версию? После установки программа перезапустится.",
+	})
+	if err != nil {
+		return false, errors.New("Не удалось показать окно подтверждения")
+	}
+	if answer != "Yes" {
+		return false, nil
+	}
+	if _, err := a.upd.Install(ctx, func(p updater.Progress) { wruntime.EventsEmit(ctx, "update:progress", p) }); err != nil {
+		return false, err
+	}
+	const manual = "Обновление установлено. Перезапустите программу вручную"
+	exe, err := a.upd.Executable()
+	if err != nil {
+		return false, errors.New(manual)
+	}
+	// Новая копия ждёт завершения этой: иначе её остановит блокировка единственного экземпляра.
+	cmd := exec.Command(exe, waitPidFlag+strconv.Itoa(os.Getpid()))
+	cmd.Dir = filepath.Dir(exe)
+	if err := cmd.Start(); err != nil {
+		return false, errors.New(manual)
+	}
+	_ = cmd.Process.Release()
+	go func() {
+		time.Sleep(300 * time.Millisecond) // дать интерфейсу получить ответ
+		wruntime.Quit(ctx)
+	}()
+	return true, nil
 }
 
 // ---- перенос локальных аккаунтов ----

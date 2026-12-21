@@ -663,3 +663,32 @@ export namespace plugins {
 
 }
 
+export namespace updater {
+	
+	export class Info {
+	    current: string;
+	    latest: string;
+	    hasUpdate: boolean;
+	    canInstall: boolean;
+	    reason: string;
+	    publishedAt: string;
+	    installed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Info(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.latest = source["latest"];
+	        this.hasUpdate = source["hasUpdate"];
+	        this.canInstall = source["canInstall"];
+	        this.reason = source["reason"];
+	        this.publishedAt = source["publishedAt"];
+	        this.installed = source["installed"];
+	    }
+	}
+
+}
+

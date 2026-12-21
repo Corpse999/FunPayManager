@@ -18,8 +18,16 @@ export function AddTemplate(arg1, arg2) {
   return window['go']['main']['App']['AddTemplate'](arg1, arg2);
 }
 
+export function AppVersion() {
+  return window['go']['main']['App']['AppVersion']();
+}
+
 export function ChangePassword(arg1, arg2) {
   return window['go']['main']['App']['ChangePassword'](arg1, arg2);
+}
+
+export function CheckUpdate() {
+  return window['go']['main']['App']['CheckUpdate']();
 }
 
 export function ClearLogs(arg1) {
@@ -90,6 +98,10 @@ export function InstallPlugin(arg1) {
   return window['go']['main']['App']['InstallPlugin'](arg1);
 }
 
+export function InstallUpdate() {
+  return window['go']['main']['App']['InstallUpdate']();
+}
+
 export function IsUnlocked() {
   return window['go']['main']['App']['IsUnlocked']();
 }
@@ -124,6 +136,10 @@ export function MarkChatRead(arg1, arg2) {
 
 export function MigrateAccounts(arg1, arg2) {
   return window['go']['main']['App']['MigrateAccounts'](arg1, arg2);
+}
+
+export function OpenReleasePage() {
+  return window['go']['main']['App']['OpenReleasePage']();
 }
 
 export function PluginSettings(arg1, arg2) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -9,12 +10,17 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	"funpay-manager/internal/core"
+	"funpay-manager/internal/updater"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	// После обновления: дождаться завершения прежней копии и убрать её exe.
+	waitPreviousInstance(os.Args[1:])
+	updater.New().Cleanup()
+
 	dir, err := core.DefaultDir()
 	if err != nil {
 		println("Ошибка: не удалось определить каталог данных:", err.Error())

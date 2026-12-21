@@ -104,7 +104,7 @@ jobs:
         working-directory: panel
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
-          wails build -s -trimpath -ldflags "-X funpay-manager/internal/panel.NodeImage=${NODE_IMAGE}"
+          wails build -s -trimpath -ldflags "-X funpay-manager/internal/panel.NodeImage=${NODE_IMAGE} -X funpay-manager/internal/updater.Version=${VERSION}"
       - name: Файлы релиза
         run: |
           mkdir dist

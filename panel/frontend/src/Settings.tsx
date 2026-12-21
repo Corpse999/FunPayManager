@@ -4,6 +4,7 @@ import {useApp} from './ctx'
 import {ThemeControl} from './ThemeControl'
 import {Field} from './ui'
 import {setShowUserStatus, useShowUserStatus} from './prefs'
+import {UpdateCard} from './UpdateCard'
 
 const MIN_LEN = 8
 
@@ -90,6 +91,7 @@ export function SettingsView(props: {onLocked: (notice: string) => void}) {
           <section className="card settings-card"><h3>Мастер-пароль</h3><ChangePasswordForm onLocked={props.onLocked} /></section>
         </div>
         <div className="settings-col">
+          <section className="card settings-card"><h3>О программе</h3><UpdateCard /></section>
           <section className="card settings-card"><h3>Чаты</h3><ChatPrefs /></section>
         </div>
       </div>

@@ -238,3 +238,18 @@ export interface UINode {
   options?: unknown[]
   children?: UINode[]
 }
+
+export interface UpdateInfo {
+  current: string
+  latest: string
+  hasUpdate: boolean
+  canInstall: boolean
+  reason: string
+  publishedAt: string
+  installed: boolean
+}
+
+export interface UpdateProgress {
+  done: number
+  total: number
+}
