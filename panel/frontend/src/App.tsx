@@ -31,6 +31,8 @@ function Main(props: {onLocked: (notice?: string) => void}) {
   const [accountId, setAccountId] = useState('')
   const [chats, setChats] = useState<Chat[]>([])
   const [chatsError, setChatsError] = useState('')
+  // false, пока для текущего аккаунта не пришёл ни ответ, ни ошибка: пустой список ещё не значит «чатов нет»
+  const [chatsLoaded, setChatsLoaded] = useState(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
   const [view, setView] = useState('chats')
   const [navOpen, setNavOpen] = useState(true)
@@ -90,9 +92,13 @@ function Main(props: {onLocked: (notice?: string) => void}) {
         if (accountIdRef.current === acc && seq === chatSeq.current) {
           setChats(list)
           setChatsError('')
+          setChatsLoaded(true)
         }
       } catch (e) {
-        if (accountIdRef.current === acc && seq === chatSeq.current) setChatsError(errMsg(e))
+        if (accountIdRef.current === acc && seq === chatSeq.current) {
+          setChatsError(errMsg(e))
+          setChatsLoaded(true)
+        }
       }
     }, 150)
   }, [])
@@ -110,6 +116,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
     chatSeq.current++
     setChats([])
     setChatsError('')
+    setChatsLoaded(false)
   }, [accountId])
   // загружаем при смене аккаунта и при смене состояния, но ничего не стираем
   useEffect(() => {
@@ -163,7 +170,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
   const unread = useMemo(() => chats.filter(c => c.unread).length, [chats])
 
   const ctx: Ctx = {
-    servers, reloadServers, accounts, statuses, accountId, setAccountId, reloadAccounts, chats, chatsError, reloadChats, toast, goto: setView,
+    servers, reloadServers, accounts, statuses, accountId, setAccountId, reloadAccounts, chats, chatsLoaded, chatsError, reloadChats, toast, goto: setView,
   }
 
   async function lock() {
@@ -191,7 +198,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
           </button>
           <div className="brand">FunPay Manager</div>
           <div className="account-box">
-            <select value={accountId} onChange={e => setAccountId(e.target.value)} disabled={accounts.length === 0}>
+            <select aria-label="Аккаунт" value={accountId} onChange={e => setAccountId(e.target.value)} disabled={accounts.length === 0}>
               {accounts.length === 0 && <option value="">Нет аккаунтов</option>}
               {accounts.map(a => <option key={a.id} value={a.id}>{multiServer && a.server_name ? `${a.name} · ${a.server_name}` : a.name}</option>)}
             </select>

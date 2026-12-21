@@ -22,6 +22,14 @@ function readComposerHeight(): number {
 }
 const runeLen = (s: string) => [...s].length
 
+// «1 непрочитанный чат», «2 непрочитанных чата», «5 непрочитанных чатов»
+function unreadChatsLabel(n: number): string {
+  const d = n % 10, h = n % 100
+  if (d === 1 && h !== 11) return `${n} непрочитанный чат`
+  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `${n} непрочитанных чата`
+  return `${n} непрочитанных чатов`
+}
+
 // Состояние интерфейса чатов вне компонентов: выбранный чат и черновики переживают переключение вкладок
 // и смену статуса аккаунта. Очищается при блокировке.
 const chatUi = {sel: new Map<string, number | null>(), drafts: new Map<string, string>()}
@@ -56,6 +64,11 @@ function ChatImage({accountId, url, onResize}: {accountId: string; url: string; 
   const [err, setErr] = useState<string | null>(null)
   const [big, setBig] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const thumbRef = useRef<HTMLButtonElement>(null)
+  const closeBig = () => {
+    setBig(false)
+    thumbRef.current?.focus()
+  }
 
   useEffect(() => {
     let alive = true
@@ -74,10 +87,10 @@ function ChatImage({accountId, url, onResize}: {accountId: string; url: string; 
 
   useEffect(() => {
     if (!big) return
-    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setBig(false) }
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') closeBig() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [big])
+  }, [big]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (err) {
     return (
@@ -90,10 +103,14 @@ function ChatImage({accountId, url, onResize}: {accountId: string; url: string; 
   if (!src) return <div className="msg-image-ph muted small">Загрузка картинки…</div>
   return (
     <>
-      <img className="msg-img" src={src} alt="Картинка из чата" onLoad={onResize} onClick={() => setBig(true)} />
+      <button type="button" ref={thumbRef} className="msg-img-btn" aria-label="Открыть картинку" onClick={() => setBig(true)}>
+        <img className="msg-img" src={src} alt="Картинка из чата" onLoad={onResize} />
+      </button>
       {big && (
-        <div className="modal-back img-view" onClick={() => setBig(false)}>
-          <img src={src} alt="Картинка из чата" />
+        <div className="modal-back img-view" role="dialog" aria-modal="true" aria-label="Картинка из чата">
+          <button type="button" className="img-view-btn" aria-label="Закрыть" autoFocus onClick={closeBig}>
+            <img src={src} alt="Картинка из чата" />
+          </button>
         </div>
       )}
     </>
@@ -255,6 +272,27 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
   const [tpls, setTpls] = useState<Template[]>([])
   const [menu, setMenu] = useState(false)
   const [manage, setManage] = useState(false)
+  const menuWrap = useRef<HTMLDivElement>(null)
+  const menuBtn = useRef<HTMLButtonElement>(null)
+
+  // меню шаблонов закрывается щелчком мимо него и клавишей Escape
+  useEffect(() => {
+    if (!menu) return
+    const onDown = (e: PointerEvent) => {
+      if (!menuWrap.current?.contains(e.target as Node)) setMenu(false)
+    }
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setMenu(false)
+      menuBtn.current?.focus()
+    }
+    document.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [menu])
   const ref = useRef<HTMLTextAreaElement>(null)
   const [height, setHeight] = useState(readComposerHeight)
   const drag = useRef<{y: number; h: number} | null>(null)
@@ -340,6 +378,7 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
         <textarea
           ref={ref}
           rows={1}
+          aria-label="Сообщение"
           style={{height}}
           value={text}
           placeholder="Сообщение (Enter — отправить, Shift+Enter — перенос)"
@@ -347,8 +386,8 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
           onKeyDown={onKey}
         />
         <div className="composer-tools">
-          <div className="menu-wrap">
-            <button className="btn ghost" onClick={() => setMenu(m => !m)}>Шаблоны ▾</button>
+          <div className="menu-wrap" ref={menuWrap}>
+            <button ref={menuBtn} className="btn ghost" aria-haspopup="true" aria-expanded={menu} onClick={() => setMenu(m => !m)}>Шаблоны ▾</button>
             {menu && (
               <div className="menu">
                 {tpls.length === 0 && <div className="menu-empty">Шаблонов нет</div>}
@@ -375,6 +414,7 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
   const [msgs, setMsgs] = useState<Message[]>([])
   const [loading, setLoading] = useState(true)
   const [more, setMore] = useState(true)
+  const [olderBusy, setOlderBusy] = useState(false)
   const [error, setError] = useState('')
   const box = useRef<HTMLDivElement>(null)
   const scrollMode = useRef<{kind: 'bottom'} | {kind: 'keep'; height: number} | null>({kind: 'bottom'})
@@ -458,7 +498,8 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
 
   async function loadOlder() {
     const first = msgs.find(m => m.id > 0)
-    if (!first) return
+    if (!first || olderBusy) return
+    setOlderBusy(true)
     try {
       const older = await api.getChatHistory(accountId, chat.id, first.id)
       const fresh = older.filter(m => !msgs.some(x => x.id === m.id))
@@ -467,6 +508,8 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
       setMsgs(prev => mergeMessages(fresh, prev))
     } catch (e) {
       app.toast('error', errMsg(e))
+    } finally {
+      setOlderBusy(false)
     }
   }
 
@@ -484,7 +527,7 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
         {loading && <div className="muted center">Загрузка…</div>}
         {error && <div className="error-box">{error}</div>}
         {!loading && more && msgs.length > 0 && (
-          <div className="center"><button className="btn" onClick={loadOlder}>Загрузить старые сообщения</button></div>
+          <div className="center"><button className="btn" disabled={olderBusy} onClick={loadOlder}>{olderBusy ? 'Загрузка…' : 'Загрузить старые сообщения'}</button></div>
         )}
         {msgs.map((m, i) => (
           <div key={m.id || 'n' + i} className={'msg' + (m.mine ? ' mine' : '') + (m.system ? ' system' : '')}>
@@ -518,15 +561,30 @@ export function ChatsView() {
   }, [app.chats, q])
 
   const sel = app.chats.find(c => c.id === selId) ?? null
+  // порядок сайта: первый непрочитанный — самый свежий, он же верхний в списке
+  const unreadChats = app.chats.filter(c => c.unread)
+  const firstUnread = unreadChats[0]
+  // для выключенного или неавторизованного аккаунта чаты не загружаются: говорим почему, а не «Чатов нет»
+  const accState = app.accounts.find(a => a.id === app.accountId)?.enabled === false ? 'disabled' : app.statuses[app.accountId]?.state
+  const blockedText = accState === 'disabled' ? 'Аккаунт выключен, чаты не загружаются.'
+    : accState === 'unauthorized' ? 'Ключ аккаунта недействителен, чаты не загружаются.' : ''
 
   if (!app.accountId) return <div className="page"><Empty>Добавьте аккаунт на вкладке «Аккаунты».</Empty></div>
 
   return (
     <div className="chats">
       <div className="chat-list">
-        <input className="search" placeholder="Поиск" value={q} onChange={e => setQ(e.target.value)} />
+        <input className="search" placeholder="Поиск" aria-label="Поиск по чатам" value={q} onChange={e => setQ(e.target.value)} />
         {app.chatsError && <div className="error-box">{app.chatsError}</div>}
-        {list.length === 0 && !app.chatsError && <div className="muted center pad">Чатов нет</div>}
+        {list.length === 0 && !app.chatsError && (
+          app.chats.length === 0 && blockedText ? (
+            <div className="muted center pad">
+              {blockedText}{' '}
+              <button type="button" className="link-btn" onClick={() => app.goto('accounts')}>Открыть «Аккаунты»</button>
+            </div>
+          ) : !app.chatsLoaded ? <div className="muted center pad">Загрузка…</div>
+            : <div className="muted center pad">{app.chats.length > 0 ? 'Ничего не найдено' : 'Чатов нет'}</div>
+        )}
         {list.map(c => (
           <button key={c.id} className={'chat-item' + (c.unread ? ' unread' : '') + (c.id === selId ? ' active' : '')} onClick={() => setSelId(c.id)}>
             <div className="chat-item-top">
@@ -543,7 +601,21 @@ export function ChatsView() {
       {sel ? (
         <ChatPane key={app.accountId + ':' + sel.id} accountId={app.accountId} chat={sel} />
       ) : (
-        <div className="chat-pane"><Empty>Выберите чат слева</Empty></div>
+        <div className="chat-pane chat-pane-idle">
+          {firstUnread ? (
+            <>
+              <div className="idle-title">{unreadChatsLabel(unreadChats.length)}</div>
+              <button type="button" className="btn primary idle-action" onClick={() => setSelId(firstUnread.id)}>
+                Открыть чат с {firstUnread.name}
+              </button>
+            </>
+          ) : app.chats.length > 0 ? (
+            <>
+              <div className="idle-title">Новых сообщений нет</div>
+              <div className="muted">Выберите чат слева</div>
+            </>
+          ) : null}
+        </div>
       )}
     </div>
   )

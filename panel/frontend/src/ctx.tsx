@@ -16,6 +16,7 @@ export interface Ctx {
   setAccountId: (id: string) => void
   reloadAccounts: () => Promise<void>
   chats: Chat[]
+  chatsLoaded: boolean
   chatsError: string
   reloadChats: () => void
   toast: (kind: ToastKind, text: string) => void
