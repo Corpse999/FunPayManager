@@ -58,3 +58,18 @@ export function Field(props: {label: string; error?: string; hint?: string; chil
     </label>
   )
 }
+
+// Строка настройки: название и пояснение слева, элемент управления справа.
+// as="label" делает всю строку кликабельной для переключателей и списков.
+export function SettingRow(props: {title: ReactNode; hint?: ReactNode; children?: ReactNode; as?: 'div' | 'label'}) {
+  const Tag = props.as ?? 'div'
+  return (
+    <Tag className={'set-row' + (Tag === 'label' ? ' clickable' : '')}>
+      <span className="set-row-text">
+        <span className="set-row-title">{props.title}</span>
+        {props.hint && <span className="set-row-hint">{props.hint}</span>}
+      </span>
+      {props.children != null && <span className="set-row-control">{props.children}</span>}
+    </Tag>
+  )
+}

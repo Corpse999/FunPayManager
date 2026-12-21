@@ -218,48 +218,53 @@ export function LotsView() {
     <div className="page">
       <div className="page-head">
         <h2>Лоты</h2>
-        <div className="toolbar">
-          <input className="search" placeholder="Поиск по названию, категории или ID" value={q} onChange={e => setQ(e.target.value)} />
-          <select value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
-            <option value="all">Все</option>
-            <option value="active">Активные</option>
-            <option value="inactive">Неактивные</option>
-          </select>
-          <button className="btn" onClick={load}>Обновить</button>
-        </div>
+        <form className="toolbar" onSubmit={e => { e.preventDefault(); createNew() }}>
+          <input className="node-input" aria-label="ID категории (node) для нового лота" placeholder="ID категории (node)" value={newNode} onChange={e => setNewNode(e.target.value)} />
+          <button className="btn primary" type="submit">Создать лот</button>
+        </form>
       </div>
-      <div className="toolbar new-lot">
-        <input className="node-input" placeholder="ID категории (node)" value={newNode} onChange={e => setNewNode(e.target.value)} />
-        <button className="btn primary" onClick={createNew}>Создать лот</button>
+      <div className="filter-bar">
+        <input className="search" aria-label="Поиск лотов" placeholder="Поиск по названию, категории или ID" value={q} onChange={e => setQ(e.target.value)} />
+        <select aria-label="Фильтр по статусу" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+          <option value="all">Все</option>
+          <option value="active">Активные</option>
+          <option value="inactive">Неактивные</option>
+        </select>
+        <button className="btn" onClick={load}>Обновить</button>
       </div>
       {error && <div className="error-box">{error}</div>}
-      {lots === null && !error && <div className="muted">Загрузка…</div>}
+      {lots === null && !error && <Empty>Загрузка…</Empty>}
       {lots !== null && groups.length === 0 && !error && <Empty>Лотов не найдено.</Empty>}
       {groups.map(([cat, g]) => (
-        <section key={cat} className="lot-group">
-          <div className="lot-group-head">
-            <h3>{cat}</h3>
-            {g.nodeId > 0 && <button className="btn" onClick={() => raise(g.nodeId)}>Поднять</button>}
+        <section key={cat} className="surface lot-group">
+          <div className="surface-head">
+            <h3>{cat} <span className="muted count">{g.lots.length}</span></h3>
+            {g.nodeId > 0 && <button className="btn sm" onClick={() => raise(g.nodeId)}>Поднять</button>}
           </div>
-          <table className="table">
-            <thead><tr><th>ID</th><th>Описание</th><th>Сервер</th><th>Кол-во</th><th>Цена</th><th>Статус</th><th /></tr></thead>
+          <div className="table-scroll">
+          <table className="table lots-table">
+            <thead><tr><th>ID</th><th>Описание</th><th>Сервер</th><th className="num">Кол-во</th><th className="num">Цена</th><th>Статус</th><th /></tr></thead>
             <tbody>
               {g.lots.map(l => (
                 <tr key={l.id} className={l.active ? '' : 'inactive'}>
-                  <td>{l.id}</td>
-                  <td className="wrap">{l.title}</td>
+                  <td className="muted">{l.id}</td>
+                  <td className="wrap lot-title">{l.title}</td>
                   <td>{l.server || '—'}</td>
-                  <td>{l.amount || '—'}</td>
-                  <td className="nowrap">{l.price_text || l.price}</td>
-                  <td>{l.active ? 'Активен' : 'Неактивен'}{l.auto_delivery ? ', автовыдача' : ''}</td>
-                  <td className="nowrap">
-                    <button className="btn" onClick={() => setEditor({lotId: l.id, nodeId: l.node_id})}>Изменить</button>{' '}
-                    <button className="btn danger" onClick={() => setDeleting(l.id)}>Удалить</button>
+                  <td className="num">{l.amount || '—'}</td>
+                  <td className="num nowrap">{l.price_text || l.price}</td>
+                  <td>
+                    <span className={'pill ' + (l.active ? 'ok' : '')}>{l.active ? 'Активен' : 'Неактивен'}</span>
+                    {l.auto_delivery && <div className="muted small">автовыдача</div>}
+                  </td>
+                  <td className="row-actions">
+                    <button className="btn sm" onClick={() => setEditor({lotId: l.id, nodeId: l.node_id})}>Изменить</button>
+                    <button className="btn sm danger" onClick={() => setDeleting(l.id)}>Удалить</button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </section>
       ))}
       {editor && (

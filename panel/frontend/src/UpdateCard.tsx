@@ -1,7 +1,8 @@
-import {useEffect, useState} from 'react'
+import {useEffect, useState, type ReactNode} from 'react'
 import {EventsOn} from '../wailsjs/runtime/runtime'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
+import {SettingRow} from './ui'
 import type {UpdateInfo, UpdateProgress} from './types'
 
 // Состояние живёт на уровне модуля, пока открыто приложение:
@@ -105,75 +106,77 @@ export function UpdateCard() {
   const error = inst.error || checkError
 
   let status: {cls: string; text: string} | null = null
-  if (info?.installed) status = {cls: 'ok', text: 'Нужен перезапуск'}
+  if (info?.installed) status = {cls: 'warn', text: 'Нужен перезапуск'}
   else if (info?.hasUpdate) status = {cls: 'warn', text: 'Есть обновление'}
-  else if (info && !dev) status = {cls: 'ok', text: 'Актуальная версия'}
+  else if (info && !dev) status = {cls: 'ok', text: 'Актуальная'}
 
-  let body = null
-  if (info?.installed) {
-    body = <div className="muted small">{info.reason}</div>
-  } else if (info?.hasUpdate) {
-    body = (
-      <div className="update-offer">
-        <div>
-          Доступна версия <b>{info.latest}</b>
-          {info.publishedAt && <span className="muted"> от {fmtDate(info.publishedAt)}</span>}
-        </div>
-        {inst.running ? (
-          <div className="update-progress" role="status">
-            <div className="update-bar"><div style={{width: `${pct ?? 0}%`}} /></div>
-            <span className="muted small">
-              {pct === 100 ? 'Установка…' : p ? `Загрузка ${fmtMB(p.done)} из ${fmtMB(p.total)} МБ` : 'Подтвердите установку…'}
-            </span>
-          </div>
-        ) : (
-          !info.canInstall && info.reason && <div className="muted small">{info.reason}</div>
-        )}
-      </div>
-    )
-  } else if (info) {
-    body = (
-      <div className="muted small">
-        {dev ? `Последняя опубликованная версия: ${info.latest}. ${info.reason}. ` : 'Установлена последняя версия. '}
-        Проверено {sinceText(checkedAt)}
-      </div>
+  let latest: ReactNode = checking ? 'Проверка…' : '—'
+  if (info?.latest) {
+    latest = (
+      <>
+        {info.latest}
+        {info.publishedAt && <span className="muted"> от {fmtDate(info.publishedAt)}</span>}
+      </>
     )
   }
 
+  let note: string | null = null
+  if (info?.installed) note = info.reason
+  else if (dev) note = 'Сборка из исходников не обновляется автоматически. Готовую версию можно скачать с GitHub.'
+  else if (info?.hasUpdate && !info.canInstall && !inst.running) note = info.reason
+
   const showInstall = info?.hasUpdate && info.canInstall && !info.installed
   const showPage = (info?.hasUpdate && !info.installed) || dev
+  const showCheck = !inst.running && !info?.installed
+  const showPanel = inst.running || error !== '' || showInstall || showPage || showCheck
 
   return (
-    <div className="update-box">
-      <div className="update-head">
-        <div>
-          <div className="update-title">FunPay Manager</div>
-          <div className="muted small">{dev ? 'Сборка из исходников' : version ? `Версия ${version}` : '\u00a0'}</div>
+    <>
+      <SettingRow title="Установленная версия" hint={note ?? undefined}>
+        <span className="set-value">
+          {status && <span className={`pill ${status.cls}`}>{status.text}</span>}
+          {dev ? 'Сборка из исходников' : version || '—'}
+        </span>
+      </SettingRow>
+      <SettingRow title="Последняя версия">
+        <span className="set-value">{latest}</span>
+      </SettingRow>
+
+      {showPanel && (
+        <div className="set-panel update-panel">
+          {inst.running && (
+            <div className="update-progress" role="status">
+              <div className="update-bar"><div style={{width: `${pct ?? 0}%`}} /></div>
+              <span className="hint">
+                {pct === 100 ? 'Установка…' : p ? `Загрузка ${fmtMB(p.done)} из ${fmtMB(p.total)} МБ` : 'Подтвердите установку…'}
+              </span>
+            </div>
+          )}
+
+          {error && <div className="error-box">{error}</div>}
+
+          <div className="set-panel-actions">
+            {showInstall && (
+              <button className="btn primary" onClick={startInstall} disabled={inst.running}>
+                {inst.running ? 'Обновление…' : `Обновить до ${info!.latest}`}
+              </button>
+            )}
+            {showPage && (
+              <button className="btn" onClick={() => api.openReleasePage()} disabled={inst.running}>
+                {showInstall ? 'Что нового' : 'Скачать с GitHub'}
+              </button>
+            )}
+            {showCheck && (
+              <button className="btn" onClick={check} disabled={checking}>
+                {checking ? 'Проверка…' : 'Проверить обновления'}
+              </button>
+            )}
+            {showCheck && info && checkedAt > 0 && (
+              <span className="update-checked">Проверено {sinceText(checkedAt)}</span>
+            )}
+          </div>
         </div>
-        {status && <span className={`pill ${status.cls}`}>{status.text}</span>}
-      </div>
-
-      {body}
-
-      {error && <div className="error-box">{error}</div>}
-
-      <div className="update-actions">
-        {showInstall && (
-          <button className="btn primary" onClick={startInstall} disabled={inst.running}>
-            {inst.running ? 'Обновление…' : `Обновить до ${info!.latest}`}
-          </button>
-        )}
-        {showPage && (
-          <button className="btn" onClick={() => api.openReleasePage()} disabled={inst.running}>
-            {showInstall ? 'Что нового' : 'Скачать с GitHub'}
-          </button>
-        )}
-        {!inst.running && !info?.installed && (
-          <button className={showInstall ? 'btn ghost' : 'btn'} onClick={check} disabled={checking}>
-            {checking ? 'Проверка…' : 'Проверить обновления'}
-          </button>
-        )}
-      </div>
-    </div>
+      )}
+    </>
   )
 }

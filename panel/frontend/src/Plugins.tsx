@@ -259,24 +259,36 @@ export function PluginsView(props: {onChanged: () => void}) {
   return (
     <div className="page">
       <div className="page-head">
-        <h2>Плагины</h2>
+        <div className="page-title">
+          <h2>Плагины</h2>
+          <p className="page-lead">
+            Плагин — сторонний код, он выполняется на выбранном сервере. Включайте только те, которым доверяете, и проверяйте права.
+          </p>
+        </div>
         <div className="toolbar">
           <button className="btn" disabled={!online} onClick={install}>Установить плагин…</button>
-          <button className="btn" disabled={!online} onClick={() => run(() => api.reloadPlugins(sid), 'Плагины перезагружены')}>Перезагрузить все</button>
         </div>
       </div>
-      <div className="server-select">
-        <span className="muted">Сервер:</span>
-        <select value={sid} onChange={e => setServerId(e.target.value)}>
-          {app.servers.map(s => <option key={s.id} value={s.id}>{s.name}{s.state !== 'online' ? ' (недоступен)' : ''}</option>)}
-        </select>
+      <div className="filter-bar">
+        <label className="inline-field">
+          <span className="muted">Сервер</span>
+          <select value={sid} onChange={e => setServerId(e.target.value)}>
+            {app.servers.map(s => <option key={s.id} value={s.id}>{s.name}{s.state !== 'online' ? ' (недоступен)' : ''}</option>)}
+          </select>
+        </label>
+        <button className="btn" disabled={!online} onClick={() => run(() => api.reloadPlugins(sid), 'Плагины перезагружены')}>Перезагрузить все</button>
       </div>
-      <p className="muted small">
-        Плагин — сторонний код, он выполняется на выбранном сервере. Включайте только те, которым доверяете, и проверяйте права.
-        Новый плагин остаётся выключенным, пока вы не включите его вручную. Обновлённый плагин тоже нужно включить заново:
-        автор в manifest ничем не подтверждён, поэтому устанавливайте обновления только из источника, которому доверяете, — новая версия получит данные прежней.
-        Ограничения установки из папки: до 200 файлов и 5 МБ; в именах только латиница, цифры, «.», «_», «-»; скрытые файлы и папки пропускаются.
-      </p>
+      <details className="page-more">
+        <summary>Установка и обновление плагинов</summary>
+        <ul>
+          <li>Новый плагин остаётся выключенным, пока вы не включите его вручную.</li>
+          <li>
+            Обновлённый плагин тоже нужно включить заново: автор в manifest ничем не подтверждён, поэтому устанавливайте обновления
+            только из источника, которому доверяете, — новая версия получит данные прежней.
+          </li>
+          <li>Установка из папки: до 200 файлов и 5 МБ; в именах только латиница, цифры, «.», «_», «-»; скрытые файлы и папки пропускаются.</li>
+        </ul>
+      </details>
       {!online && (
         <Empty>Сервер «{current?.name}» недоступен{current?.error ? `: ${current.error}` : ''}. Список плагинов появится, когда связь восстановится.</Empty>
       )}
@@ -285,20 +297,20 @@ export function PluginsView(props: {onChanged: () => void}) {
       {online && loaded && list?.map(p => (
         <div key={p.id} className="card plugin">
           <div className="plugin-head">
-            <div>
-              <strong>{p.name}</strong> <span className="muted">v{p.version}</span>
-              {p.author && <span className="muted"> · {p.author}</span>}
-              <span className={'pill ' + (p.running ? 'ok' : p.enabled ? 'bad' : '')}>{p.running ? 'работает' : p.enabled ? 'не запущен' : 'выключен'}</span>
+            <div className="plugin-title">
+              <span className="plugin-name">{p.name}</span>
+              <span className={'pill ' + (p.running ? 'ok' : p.enabled ? 'bad' : '')}>{p.running ? 'Работает' : p.enabled ? 'Не запущен' : 'Выключен'}</span>
+              <div className="muted small">v{p.version}{p.author && <>, автор {p.author}</>}</div>
             </div>
             <div className="toolbar">
               {p.enabled ? (
-                <button className="btn" onClick={() => run(() => api.disablePlugin(loaded.sid, p.id))}>Выключить</button>
+                <button className="btn sm" onClick={() => run(() => api.disablePlugin(loaded.sid, p.id))}>Выключить</button>
               ) : (
-                <button className="btn primary" disabled={!!p.error && !p.name} onClick={() => run(() => api.enablePlugin(loaded.sid, p.id))}>Включить</button>
+                <button className="btn sm primary" disabled={!!p.error && !p.name} onClick={() => run(() => api.enablePlugin(loaded.sid, p.id))}>Включить</button>
               )}
-              <button className="btn" onClick={() => run(() => api.reloadPlugin(loaded.sid, p.id), 'Плагин перезагружен')}>Перезагрузить</button>
-              <button className="btn" onClick={() => setSettings({sid: loaded.sid, plugin: p})}>Настройки</button>
-              <button className="btn danger" onClick={() => setDeleting({sid: loaded.sid, plugin: p})}>Удалить</button>
+              <button className="btn sm" onClick={() => run(() => api.reloadPlugin(loaded.sid, p.id), 'Плагин перезагружен')}>Перезагрузить</button>
+              <button className="btn sm" onClick={() => setSettings({sid: loaded.sid, plugin: p})}>Настройки</button>
+              <button className="btn sm danger" onClick={() => setDeleting({sid: loaded.sid, plugin: p})}>Удалить</button>
             </div>
           </div>
           {p.description && <p>{p.description}</p>}

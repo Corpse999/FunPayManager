@@ -183,9 +183,10 @@ export function AccountsView() {
       {app.accounts.length === 0 ? (
         <Empty>Аккаунтов пока нет. Добавьте сервер и аккаунт FunPay по golden_key.</Empty>
       ) : (
+        <div className="surface table-scroll">
         <table className="table accounts-table">
           <thead>
-            <tr><th>Имя</th><th>Сервер</th><th>Статус</th><th>Пользователь</th><th>Баланс</th><th>Прокси</th><th /></tr>
+            <tr><th>Имя</th><th>Сервер</th><th>Статус</th><th>Пользователь</th><th className="num">Баланс</th><th>Прокси</th><th /></tr>
           </thead>
           <tbody>
             {app.accounts.map(a => {
@@ -196,21 +197,22 @@ export function AccountsView() {
                   <td>{a.name}</td>
                   <td>{a.server_name || '—'}</td>
                   <td>
-                    <StatusDot state={state} /> {STATE_LABEL[state]}
+                    <span className="nowrap"><StatusDot state={state} /> {STATE_LABEL[state]}</span>
                     {st?.error && state !== 'online' && <div className="muted small">{st.error}</div>}
                   </td>
                   <td>{st?.username || '—'}</td>
-                  <td>{st?.balance || '—'}</td>
+                  <td className="num nowrap">{st?.balance || '—'}</td>
                   <td>{a.proxy_enabled ? `${a.proxy_type}://${a.proxy_host}:${a.proxy_port}` : 'нет'}</td>
-                  <td className="nowrap">
-                    <button className="btn" onClick={() => setEditing(a)}>Изменить</button>{' '}
-                    <button className="btn danger" onClick={() => setDeleting(a)}>Удалить</button>
+                  <td className="row-actions">
+                    <button className="btn sm" onClick={() => setEditing(a)}>Изменить</button>
+                    <button className="btn sm danger" onClick={() => setDeleting(a)}>Удалить</button>
                   </td>
                 </tr>
               )
             })}
           </tbody>
         </table>
+        </div>
       )}
       {editing && (
         <AccountForm

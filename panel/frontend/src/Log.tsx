@@ -5,6 +5,7 @@ import {Confirm, Empty} from './ui'
 import type {LogEntry} from './types'
 
 const LEVEL: Record<string, string> = {info: 'Инфо', warn: 'Предупр.', error: 'Ошибка'}
+const LEVEL_PILL: Record<string, string> = {warn: 'warn', error: 'bad'}
 
 export function LogView() {
   const app = useApp()
@@ -64,6 +65,7 @@ export function LogView() {
       {error && <div className="error-box">{error}</div>}
       {shown && shown.length === 0 && <Empty>Записей пока нет.</Empty>}
       {shown && shown.length > 0 && (
+        <div className="surface table-scroll">
         <table className="table log">
           <thead>
             <tr><th>Время</th><th>Уровень</th><th>Сервер</th><th>Источник</th><th>Аккаунт</th><th className="log-msg">Сообщение</th></tr>
@@ -71,8 +73,8 @@ export function LogView() {
           <tbody>
             {shown.map(r => (
               <tr key={`${r.server_id}:${r.id}`} className={'lvl-' + r.level}>
-                <td>{new Date(r.ts).toLocaleString('ru-RU')}</td>
-                <td>{LEVEL[r.level] ?? r.level}</td>
+                <td className="nowrap">{new Date(r.ts).toLocaleString('ru-RU')}</td>
+                <td><span className={'pill ' + (LEVEL_PILL[r.level] ?? '')}>{LEVEL[r.level] ?? r.level}</span></td>
                 <td>{r.server_name}</td>
                 <td>{r.source}</td>
                 <td>{name(r)}</td>
@@ -81,6 +83,7 @@ export function LogView() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       {clearing && (
         <Confirm

@@ -45,12 +45,14 @@ function Node(props: {n: UINode; values: Values; setValue: (id: string, v: strin
     }
     case 'table':
       return (
+        <div className="surface table-scroll">
         <table className="table">
           <thead><tr>{(n.columns ?? []).map((c, i) => <th key={i}>{text(c)}</th>)}</tr></thead>
           <tbody>
             {(n.rows ?? []).map((r, i) => <tr key={i}>{(r ?? []).map((c, j) => <td key={j} className="wrap">{text(c)}</td>)}</tr>)}
           </tbody>
         </table>
+        </div>
       )
     case 'button':
       return <button className="btn primary" disabled={busy || !n.id} onClick={() => n.id && act(n.id)}>{text(n.label)}</button>

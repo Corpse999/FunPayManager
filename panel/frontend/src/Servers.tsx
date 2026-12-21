@@ -259,7 +259,7 @@ function MigrateBlock(props: {onDone: () => void}) {
 
   if (legacy.length === 0 && !result) return null
   return (
-    <section className="card">
+    <section className="card migrate-card">
       {legacy.length > 0 && (
         <>
           <h3>Перенос аккаунтов</h3>
@@ -342,20 +342,20 @@ export function ServersView() {
   return (
     <div className="page">
       <div className="page-head">
-        <h2>Серверы</h2>
+        <div className="page-title">
+          <h2>Серверы</h2>
+          <p className="page-lead">Аккаунты FunPay и плагины работают на ваших серверах (нодах в Docker). Эта панель только управляет ими.</p>
+        </div>
         <button className="btn primary" onClick={() => setEditing('new')}>Добавить сервер</button>
       </div>
-      <p className="muted small">
-        Аккаунты FunPay и плагины работают на ваших серверах (нодах в Docker). Эта панель только управляет ими.
-      </p>
       <MigrateBlock onDone={() => undefined} />
       {app.servers.length === 0 ? (
         <Empty>Серверов пока нет. Добавьте сервер и установите на него ноду.</Empty>
       ) : (
-        <div className="table-scroll">
+        <div className="surface table-scroll">
         <table className="table servers-table">
           <thead>
-            <tr><th>Сервер</th><th>Адрес</th><th>Версия</th><th>Аккаунтов</th><th>Последняя связь</th><th /></tr>
+            <tr><th>Сервер</th><th>Адрес</th><th>Версия</th><th className="num">Аккаунтов</th><th>Последняя связь</th><th /></tr>
           </thead>
           <tbody>
             {app.servers.map(s => (
@@ -369,12 +369,12 @@ export function ServersView() {
                 </td>
                 <td><code>{s.address}</code></td>
                 <td>{s.version || '—'}</td>
-                <td>{s.accounts}</td>
+                <td className="num">{s.accounts}</td>
                 <td>{lastSeenText(s.last_seen)}</td>
-                <td className="nowrap">
-                  <button className="btn" onClick={() => showKey(s)}>Показать ключ установки</button>{' '}
-                  <button className="btn" onClick={() => setEditing(s)}>Изменить</button>{' '}
-                  <button className="btn danger" onClick={() => setDeleting(s)}>Удалить</button>
+                <td className="row-actions">
+                  <button className="btn sm" onClick={() => showKey(s)}>Ключ установки</button>
+                  <button className="btn sm" onClick={() => setEditing(s)}>Изменить</button>
+                  <button className="btn sm danger" onClick={() => setDeleting(s)}>Удалить</button>
                 </td>
               </tr>
             ))}

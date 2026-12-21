@@ -1,5 +1,6 @@
 import {createContext, useContext, useLayoutEffect, useState} from 'react'
 import type {ReactNode} from 'react'
+import {SettingRow} from './ui'
 
 type Theme = 'system' | 'light' | 'dark'
 const key = 'funpay-manager-theme'
@@ -32,13 +33,12 @@ export function ThemeControl() {
   const {theme, setTheme} = context
 
   return (
-    <label className="switch-row theme-row">
-      <span>Тема<span className="hint">«Системная» следует настройке Windows</span></span>
+    <SettingRow as="label" title="Тема" hint="«Системная» следует настройке Windows">
       <select aria-label="Тема интерфейса" value={theme} onChange={e => setTheme(e.target.value as Theme)}>
         <option value="system">Системная</option>
         <option value="light">Светлая</option>
         <option value="dark">Тёмная</option>
       </select>
-    </label>
+    </SettingRow>
   )
 }
