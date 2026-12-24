@@ -3,28 +3,65 @@ package funpay
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 )
 
 // do выполняет запрос и возвращает тело ответа (не больше maxBodySize).
 // path - путь относительно BaseURL, может содержать query. form != nil - POST с application/x-www-form-urlencoded.
 // ajax добавляет заголовки XHR, как это делает браузерный JS сайта.
 func (c *Client) do(ctx context.Context, path string, form url.Values, ajax bool) ([]byte, error) {
+	data, _, err := c.doRedirect(ctx, path, form, ajax)
+	return data, err
+}
+
+// doRedirect - do, который сообщает ещё и о перенаправлении: redirected - сайт принял POST и перенаправил его, а тело
+// ответа относится уже к следующей странице. Отказ в таком теле не доказывает, что действие не выполнено.
+func (c *Client) doRedirect(ctx context.Context, path string, form url.Values, ajax bool) (data []byte, redirected bool, err error) {
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
 		method = http.MethodPost
 		body = strings.NewReader(form.Encode())
 	}
+	// sent - соединение получено, запрос мог уйти. Отмечается до записи в сокет: если отметить после, отмена в этот
+	// момент выглядела бы как «запрос не ушёл». Новое подключение без единого байта ответа означает, что Transport
+	// повторяет POST, который сайт не получил; после ответа (перенаправление) отметка остаётся. По HTTP/2 она остаётся
+	// всегда: там Transport повторяет и запрос, который сайт прочитал целиком, но сбросил.
+	var sent, keep atomic.Bool
+	if form != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GetConn: func(string) {
+				if !keep.Load() {
+					sent.Store(false)
+				}
+			},
+			GotConn: func(i httptrace.GotConnInfo) {
+				if tc, ok := i.Conn.(*tls.Conn); ok && tc.ConnectionState().NegotiatedProtocol == "h2" {
+					keep.Store(true)
+				}
+				sent.Store(true)
+			},
+			GotFirstResponseByte: func() { keep.Store(true) },
+		})
+	}
+	unconfirmed := func(err error) error {
+		if sent.Load() {
+			return &unconfirmedError{err}
+		}
+		return err
+	}
 	full := c.base.String() + path
 	req, err := http.NewRequestWithContext(ctx, method, full, body)
 	if err != nil {
-		return nil, errors.New("funpay: cannot build request")
+		return nil, false, errors.New("funpay: cannot build request")
 	}
 	logPath := path
 	if i := strings.IndexByte(logPath, '?'); i >= 0 {
@@ -43,32 +80,44 @@ func (c *Client) do(ctx context.Context, path string, form url.Values, ajax bool
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
 	}
 
+	if err := ctx.Err(); err != nil { // по HTTP/2 Transport получает соединение раньше, чем замечает отмену
+		return nil, false, c.sanitizeErr(method, logPath, err)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, c.sanitizeErr(method, logPath, err)
+		return nil, false, unconfirmed(c.sanitizeErr(method, logPath, err))
 	}
 	defer resp.Body.Close()
+	redirected = resp.Request.Method != method
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySize+1))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxBodySize+1))
 	if err != nil {
-		return nil, c.sanitizeErr(method, logPath, err)
+		return nil, redirected, unconfirmed(c.sanitizeErr(method, logPath, err))
 	}
 	if len(data) > maxBodySize {
-		return nil, ErrBodyTooLarge
+		return nil, redirected, unconfirmed(ErrBodyTooLarge)
 	}
 
+	refused := func(err error) error { return err }
+	if redirected {
+		refused = unconfirmed
+	}
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, ErrRateLimited
+		return nil, redirected, refused(ErrRateLimited)
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
 		if looksLikeCaptcha(data) {
-			return nil, ErrRateLimited
+			return nil, redirected, refused(ErrRateLimited)
 		}
-		return nil, ErrUnauthorized
+		return nil, redirected, refused(ErrUnauthorized)
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return nil, &HTTPError{Status: resp.StatusCode, Method: method, Path: logPath}
+		err := &HTTPError{Status: resp.StatusCode, Method: method, Path: logPath}
+		if resp.StatusCode >= 400 && resp.StatusCode <= 499 {
+			return nil, redirected, refused(err)
+		}
+		return nil, redirected, unconfirmed(err)
 	}
-	return data, nil
+	return data, redirected, nil
 }
 
 func looksLikeCaptcha(body []byte) bool {
@@ -103,24 +152,34 @@ func (c *Client) withReauth(ctx context.Context, fn func() error) error {
 	c.mu.Lock()
 	gen := c.initGen
 	c.mu.Unlock()
-	err := fn()
-	if !errors.Is(err, ErrUnauthorized) {
+	first := fn()
+	if !errors.Is(first, ErrUnauthorized) {
+		return first
+	}
+	err := c.reinit(ctx, gen)
+	if err == nil {
+		err = fn()
+	}
+	if err != nil && MaybeDone(first) && !MaybeDone(err) {
+		return &unconfirmedError{err} // отказ относится к повтору, а первый запрос сайт мог выполнить
+	}
+	return err
+}
+
+// reinit обновляет сессию, если с поколения gen этого не сделал кто-то другой (параллельные 401 вызывают один Init).
+func (c *Client) reinit(ctx context.Context, gen uint64) error {
+	if err := c.lockInit(ctx); err != nil {
 		return err
 	}
-	// Параллельные 401: после захвата initMu проверяем, не обновил ли сессию кто-то другой
-	// с момента начала нашего запроса. Если да - повторяем без лишнего Init.
-	c.initMu.Lock()
+	defer c.unlockInit()
 	c.mu.Lock()
 	fresh := c.initGen != gen
 	c.mu.Unlock()
-	if !fresh {
-		if _, ierr := c.initLocked(ctx); ierr != nil {
-			c.initMu.Unlock()
-			return ierr
-		}
+	if fresh {
+		return nil
 	}
-	c.initMu.Unlock()
-	return fn()
+	_, err := c.initLocked(ctx)
+	return err
 }
 
 // ensureInit гарантирует, что csrf_token и userID известны.

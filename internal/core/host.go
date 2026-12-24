@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"funpay-manager/internal/accounts"
@@ -25,26 +26,32 @@ func (h *host) Accounts() []accounts.Public {
 
 func (h *host) SendMessage(ctx context.Context, accountID string, chatID int64, text string) error {
 	err := h.c.sendMessage(ctx, h.s, accountID, chatID, text)
-	if err == nil {
-		source, who := "plugin", "плагин"
-		if id, ok := plugins.PluginIDFromContext(ctx); ok {
-			source, who = store.ActionSourcePrefix+id, "плагин "+id
-		}
-		h.c.logf(h.s, accountID, "info", source, who+" отправил сообщение в чат "+strconv.FormatInt(chatID, 10)+" аккаунта "+h.c.accountName(h.s, accountID))
-	}
+	h.logAction(ctx, accountID, err, "отправил сообщение", "отправлял сообщение", "в чат "+strconv.FormatInt(chatID, 10))
 	return err
 }
 
 func (h *host) ReplyReview(ctx context.Context, accountID, orderID, text string) error {
 	err := h.c.replyReview(ctx, h.s, accountID, orderID, text)
-	if err == nil {
-		source, who := "plugin", "плагин"
-		if id, ok := plugins.PluginIDFromContext(ctx); ok {
-			source, who = store.ActionSourcePrefix+id, "плагин "+id
-		}
-		h.c.logf(h.s, accountID, "info", source, who+" ответил на отзыв к заказу #"+orderID+" аккаунта "+h.c.accountName(h.s, accountID))
-	}
+	h.logAction(ctx, accountID, err, "ответил на отзыв", "отвечал на отзыв", "к заказу #"+orderID)
 	return err
+}
+
+// logAction записывает действие плагина в журнал: выполненное (did) и то, о котором неизвестно, выполнил ли его сайт
+// (tried). Иначе плагин скрыл бы отправку, завершив свой процесс до ответа сайта: запрос при этом отменяется.
+func (h *host) logAction(ctx context.Context, accountID string, err error, did, tried, where string) {
+	var unconfirmed errUnconfirmed
+	level, what, note := "info", did, ""
+	switch {
+	case errors.As(err, &unconfirmed):
+		level, what, note = "warn", tried, "; подтверждения от сайта нет, выполнено ли действие, неизвестно"
+	case err != nil:
+		return // запрос не ушёл или сайт отказал
+	}
+	source, who := "plugin", "плагин"
+	if id, ok := plugins.PluginIDFromContext(ctx); ok {
+		source, who = store.ActionSourcePrefix+id, "плагин "+id
+	}
+	h.c.logf(h.s, accountID, level, source, who+" "+what+" "+where+" аккаунта "+h.c.accountName(h.s, accountID)+note)
 }
 
 func (h *host) OrderReview(ctx context.Context, accountID, orderID string) (any, error) {

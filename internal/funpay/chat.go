@@ -289,17 +289,21 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 	if err != nil {
 		return err
 	}
-	// Успех - непустой объект response без поля error. Отсутствие response - сайт сообщение не принял.
+	// Успех - непустой объект response без поля error. Без response сообщение считается недоставленным.
 	var resp map[string]json.RawMessage
 	if !truthy(rr.Response) || json.Unmarshal(rr.Response, &resp) != nil || len(resp) == 0 {
-		return &MessageError{ChatID: chatID}
+		return &unconfirmedError{&MessageError{ChatID: chatID}} // причины отказа нет, поэтому и уверенности в нём нет
 	}
 	if e, ok := resp["error"]; ok && truthy(e) {
 		var s string
 		if json.Unmarshal(e, &s) != nil {
 			s = ""
 		}
-		return &MessageError{ChatID: chatID, Reason: s}
+		err := &MessageError{ChatID: chatID, Reason: s}
+		if rr.redirected {
+			return &unconfirmedError{err}
+		}
+		return err
 	}
 	return nil
 }

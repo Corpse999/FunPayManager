@@ -25,10 +25,24 @@ type appData struct {
 // Init загружает главную страницу, получает csrf_token и userID. Должна быть вызвана до остальных методов
 // (они вызовут её сами при необходимости). ErrUnauthorized - если golden_key недействителен.
 func (c *Client) Init(ctx context.Context) (*Profile, error) {
-	c.initMu.Lock()
-	defer c.initMu.Unlock()
+	if err := c.lockInit(ctx); err != nil {
+		return nil, err
+	}
+	defer c.unlockInit()
 	return c.initLocked(ctx)
 }
+
+// lockInit ждёт своей очереди на Init; отмена ctx прерывает ожидание.
+func (c *Client) lockInit(ctx context.Context) error {
+	select {
+	case c.initSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) unlockInit() { <-c.initSem }
 
 func (c *Client) initLocked(ctx context.Context) (*Profile, error) {
 	body, err := c.do(ctx, "/", nil, false)

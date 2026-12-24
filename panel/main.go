@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	"funpay-manager/internal/core"
+	_ "funpay-manager/internal/dllpath" // системные DLL — только из System32
 	"funpay-manager/internal/updater"
 )
 

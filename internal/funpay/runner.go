@@ -61,6 +61,8 @@ type runnerObject struct {
 type runnerResponse struct {
 	Objects  []runnerObject  `json:"objects"`
 	Response json.RawMessage `json:"response"`
+
+	redirected bool // ответ пришёл после перенаправления, см. doRedirect
 }
 
 // runnerCall отправляет POST /runner/ и разбирает ответ. При протухшей сессии один раз выполняет Init.
@@ -87,14 +89,15 @@ func (c *Client) runnerCall(ctx context.Context, objects []map[string]any, reque
 			"request":    {reqJSON},
 			"csrf_token": {c.csrfToken()},
 		}
-		body, err := c.do(ctx, "/runner/", form, true)
+		body, redirected, err := c.doRedirect(ctx, "/runner/", form, true)
 		if err != nil {
 			return err
 		}
 		var rr runnerResponse
 		if err := json.Unmarshal(body, &rr); err != nil {
-			return &ParseError{Op: "runner", Reason: "response is not valid JSON"}
+			return &unconfirmedError{&ParseError{Op: "runner", Reason: "response is not valid JSON"}}
 		}
+		rr.redirected = redirected
 		out = &rr
 		return nil
 	})

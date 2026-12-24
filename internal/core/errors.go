@@ -83,6 +83,17 @@ func (c *Core) wrap(err error, secrets ...string) error {
 	return errors.New(c.humanError(err, secrets...))
 }
 
+// errUnconfirmed — запрос ушёл на сайт, но подтверждения нет: действие могло выполниться.
+type errUnconfirmed struct{ error }
+
+// wrapAction — wrap для действий на сайте, сохраняющий признак errUnconfirmed (для журнала действий плагинов).
+func (c *Core) wrapAction(err error, secrets ...string) error {
+	if funpay.MaybeDone(err) {
+		return errUnconfirmed{c.wrap(err, secrets...)}
+	}
+	return c.wrap(err, secrets...)
+}
+
 func redact(s string, secrets []string) string {
 	for _, sec := range secrets {
 		if len(sec) >= 3 {

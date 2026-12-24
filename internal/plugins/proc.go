@@ -29,8 +29,8 @@ type proc struct {
 	out      chan []byte  // исходящие строки (ограниченная очередь)
 	outBytes atomic.Int64 // суммарный размер строк в out и в незавершённой записи
 	done     chan struct{}
-	// rpcDone закрывается, когда rpcWorker вышел: после этого запросы ребёнка (в т.ч. kv.set)
-	// больше не выполняются, даже начатые до завершения процесса.
+	// rpcDone закрывается, когда rpcWorker вышел и закончились запросы к Host: после этого запросы ребёнка
+	// (в т.ч. kv.set и отправка сообщений с записью в журнал) больше не выполняются, даже начатые до завершения процесса.
 	rpcDone chan struct{}
 
 	ctx    context.Context
@@ -55,9 +55,10 @@ type proc struct {
 	stderrTail  string
 
 	hostInflight atomic.Int32
-	refusing     atomic.Int32 // отказы, ожидающие места в очереди ответов
-	rpcQ         chan func()  // последовательная обработка не-Host запросов ребёнка
-	rpcBytes     atomic.Int64 // суммарный размер параметров запросов в rpcQ
+	hostWG       sync.WaitGroup // выполняющиеся handleHost; Add только в readLoop, то есть до закрытия done
+	refusing     atomic.Int32   // отказы, ожидающие места в очереди ответов
+	rpcQ         chan func()    // последовательная обработка не-Host запросов ребёнка
+	rpcBytes     atomic.Int64   // суммарный размер параметров запросов в rpcQ
 	setMu        sync.Mutex
 	setLatest    []byte
 	setBusy      bool
@@ -599,6 +600,9 @@ func (p *proc) rpcWorker() {
 	for {
 		select {
 		case <-p.done:
+			// Запросы к сайту уже отменены (p.ctx), остаётся запись в журнал. Host обязан прерывать по отмене любое
+			// ожидание, иначе остановка плагина затянется.
+			p.hostWG.Wait()
 			return
 		case f := <-p.rpcQ:
 			f()
@@ -671,7 +675,9 @@ func (p *proc) route(m msg) error {
 			p.refuse(m.ID, "слишком много одновременных запросов")
 			return nil
 		}
+		p.hostWG.Add(1)
 		go func() {
+			defer p.hostWG.Done()
 			defer p.hostInflight.Add(-1)
 			p.handleHost(m)
 		}()

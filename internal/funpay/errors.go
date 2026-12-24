@@ -110,6 +110,18 @@ func (e *transportError) Is(target error) bool {
 	return false
 }
 
+// unconfirmedError - POST-запрос ушёл на сайт, но внятного ответа нет: сайт мог его выполнить.
+type unconfirmedError struct{ error }
+
+func (e *unconfirmedError) Unwrap() error { return e.error }
+
+// MaybeDone сообщает, что действие, завершившееся ошибкой err, сайт мог выполнить: запрос ушёл, а подтверждения или
+// отказа нет (обрыв связи, отмена, ошибка сервера, непонятный ответ).
+func MaybeDone(err error) bool {
+	var e *unconfirmedError
+	return errors.As(err, &e)
+}
+
 // MaskProxyURL возвращает адрес прокси, безопасный для логов: учётные данные заменены на "***".
 // Нераспознаваемая строка заменяется заглушкой целиком (она может содержать пароль).
 func MaskProxyURL(raw string) string {

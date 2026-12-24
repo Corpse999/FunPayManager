@@ -69,7 +69,9 @@ type Client struct {
 	initialized bool
 	initGen     uint64 // число успешных Init; нужно, чтобы параллельные 401 вызвали один Init
 
-	initMu sync.Mutex // сериализует Init, чтобы параллельные 401 не вызвали шторм
+	// initSem сериализует Init, чтобы параллельные 401 не вызвали шторм. Не Mutex: ожидание должно прерываться отменой
+	// запроса, иначе зависший вход не давал бы остановить плагин, чей запрос стоит в очереди (lockInit).
+	initSem chan struct{}
 
 	pollMu sync.Mutex // сериализует Poll и хранит его состояние
 	poll   pollState
@@ -125,7 +127,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	jar.SetCookies(base, []*http.Cookie{{Name: "golden_key", Value: key, Path: "/", Secure: base.Scheme == "https"}})
 
-	c := &Client{base: base, ua: cfg.UserAgent, logf: cfg.Logf}
+	c := &Client{base: base, ua: cfg.UserAgent, logf: cfg.Logf, initSem: make(chan struct{}, 1)}
 	if c.ua == "" {
 		c.ua = defaultUserAgent
 	}
@@ -224,12 +226,16 @@ func newTransport(proxyURL string, timeout time.Duration) (*http.Transport, erro
 		if err != nil {
 			return nil, errors.New("funpay: invalid ProxyURL: cannot create SOCKS5 dialer")
 		}
-		if cd, ok := d.(proxy.ContextDialer); ok {
-			tr.DialContext = cd.DialContext
-		} else {
-			tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				return d.Dial(network, address)
-			}
+		cd, ok := d.(proxy.ContextDialer)
+		if !ok {
+			return nil, errors.New("funpay: invalid ProxyURL: cannot create SOCKS5 dialer")
+		}
+		// http.Transport подключается с контекстом без срока и без отмены, а Timeout у net.Dialer не покрывает обмен с
+		// прокси по SOCKS5. Без своего срока соединение с молчащим прокси осталось бы открытым навсегда.
+		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			return cd.DialContext(ctx, network, address)
 		}
 	}
 	return tr, nil

@@ -39,7 +39,7 @@ func (c *Client) ReplyReview(ctx context.Context, orderID, text string) error {
 			"csrf_token": {c.csrfToken()},
 			"orderId":    {orderID},
 		}
-		body, err := c.do(ctx, "/orders/review", form, true)
+		body, redirected, err := c.doRedirect(ctx, "/orders/review", form, true)
 		if err != nil {
 			return err
 		}
@@ -49,13 +49,17 @@ func (c *Client) ReplyReview(ctx context.Context, orderID, text string) error {
 			Content json.RawMessage `json:"content"`
 		}
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return &ParseError{Op: "reply review", Reason: "response is not valid JSON"}
+			return &unconfirmedError{&ParseError{Op: "reply review", Reason: "response is not valid JSON"}}
 		}
 		if truthy(resp.Error) {
-			return &ReviewError{OrderID: orderID, Reason: cleanText(resp.Msg)}
+			err := &ReviewError{OrderID: orderID, Reason: cleanText(resp.Msg)}
+			if redirected {
+				return &unconfirmedError{err}
+			}
+			return err
 		}
 		if !truthy(resp.Content) {
-			return &ParseError{Op: "reply review", Reason: "response does not confirm success"}
+			return &unconfirmedError{&ParseError{Op: "reply review", Reason: "response does not confirm success"}}
 		}
 		return nil
 	})

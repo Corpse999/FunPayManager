@@ -25,6 +25,8 @@
 //   - *MessageError, *LotSaveError (с FieldErrors), *RaiseError (с Wait): отказы сайта.
 //   - ErrBodyTooLarge: тело ответа больше 10 МБ.
 //   - Ошибки сети/таймаута: errors.Is(err, context.DeadlineExceeded / context.Canceled) работает.
+//   - MaybeDone(err): POST ушёл, а подтверждения или отказа нет - сайт мог выполнить действие. Полностью поддержан
+//     только в SendMessage и ReplyReview; методы лотов непонятный ответ 200 так не помечают.
 //
 // # Секреты
 //

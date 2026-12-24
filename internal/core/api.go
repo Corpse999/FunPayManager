@@ -258,7 +258,7 @@ func (c *Core) sendMessage(ctx context.Context, s *session, accountID string, ch
 	}
 	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
-	return c.wrap(cl.SendMessage(ctx, chatID, text), w.secrets()...)
+	return c.wrapAction(cl.SendMessage(ctx, chatID, text), w.secrets()...)
 }
 
 // orderReview читает отзыв покупателя к заказу orderID.
@@ -296,7 +296,7 @@ func (c *Core) replyReview(ctx context.Context, s *session, accountID, orderID, 
 	}
 	ctx, cancel := s.opCtx(ctx)
 	defer cancel()
-	return c.wrap(cl.ReplyReview(ctx, orderID, text), w.secrets()...)
+	return c.wrapAction(cl.ReplyReview(ctx, orderID, text), w.secrets()...)
 }
 
 func (c *Core) MarkChatRead(ctx context.Context, accountID string, chatID int64) error {
