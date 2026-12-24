@@ -33,6 +33,10 @@ type fakeHost struct {
 	chatList []map[string]any          // если задан, Chats возвращает его
 	reviews  []string                  // ответы на отзывы: "acc|order|text"
 	orderRev map[string]map[string]any // отзывы по номеру заказа для OrderReview
+	// задержки ответа сайта: sendWait получает номер отправки с нуля
+	sendWait  func(n int) time.Duration
+	chatsWait time.Duration
+	tries     int // вызовов SendMessage, включая неудачные
 }
 
 func (h *fakeHost) Accounts() []accounts.Public {
@@ -42,6 +46,13 @@ func (h *fakeHost) Accounts() []accounts.Public {
 	return []accounts.Public{{ID: "acc1", Name: "main", Enabled: true}}
 }
 func (h *fakeHost) SendMessage(ctx context.Context, accountID string, chatID int64, text string) error {
+	h.mu.Lock()
+	n, wait := h.tries, h.sendWait
+	h.tries++
+	h.mu.Unlock()
+	if wait != nil {
+		time.Sleep(wait(n))
+	}
 	if h.sendErr != nil {
 		return h.sendErr
 	}
@@ -72,6 +83,10 @@ func (h *fakeHost) reviewList() []string {
 	return append([]string(nil), h.reviews...)
 }
 func (h *fakeHost) Chats(ctx context.Context, accountID string) (any, error) {
+	h.mu.Lock()
+	wait := h.chatsWait
+	h.mu.Unlock()
+	time.Sleep(wait)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.chatList != nil {

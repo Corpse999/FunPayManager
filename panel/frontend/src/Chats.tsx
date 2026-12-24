@@ -39,11 +39,29 @@ const chatUi = {sel: new Map<string, number | null>(), drafts: new Map<string, s
 const IMG_CACHE_MAX = 40
 const imgCache = new Map<string, Promise<string>>()
 
+// Нода отдаёт не больше 4 картинок одновременно; остальные ждут здесь, чтобы ожидание не съедало таймаут вызова.
+// Первой идёт запрошенная последней: это картинки внизу чата и только что открытого чата.
+const IMG_PARALLEL = 4
+let imgActive = 0
+const imgWaiting: (() => void)[] = []
+
+async function fetchChatImage(acc: string, url: string): Promise<string> {
+  if (imgActive >= IMG_PARALLEL) await new Promise<void>(resolve => imgWaiting.push(resolve))
+  else imgActive++
+  try {
+    return await api.getChatImage(acc, url)
+  } finally {
+    const next = imgWaiting.pop()
+    if (next) next() // место сразу переходит следующей
+    else imgActive--
+  }
+}
+
 function loadChatImage(acc: string, url: string): Promise<string> {
   const key = acc + '\n' + url
   let p = imgCache.get(key)
   if (!p) {
-    p = api.getChatImage(acc, url)
+    p = fetchChatImage(acc, url)
     const cur = p
     cur.catch(() => { if (imgCache.get(key) === cur) imgCache.delete(key) }) // ошибку не кэшируем, «Повторить» скачает заново
     imgCache.set(key, p)

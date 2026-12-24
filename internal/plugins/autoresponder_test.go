@@ -347,3 +347,78 @@ func TestAutoresponderCallCooldown(t *testing.T) {
 		t.Fatalf("уведомлений из чата 20: %d", n)
 	}
 }
+
+// FunPay принимает до 2000 символов: длинный ответ обрезается, а не теряется целиком.
+func TestAutoresponderLongReplyIsCut(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	e.host.mu.Lock()
+	e.host.chatList = []map[string]any{{"id": 10, "name": "Вася"}}
+	e.host.mu.Unlock()
+	long := strings.Repeat("я", 1999) + "😀😀" + strings.Repeat("ю", 1000)
+	installAutoresponder(t, e, map[string]any{
+		"delay_sec": 0.0, "greet_enabled": false, "rules": "цен => " + long, "order_paid_text": long,
+	})
+	e.waitLog("autoresponder", "известных чатов отмечено")
+	want := "acc1|10|" + strings.Repeat("я", 1999) + "😀"
+	for i, d := range []map[string]any{
+		{"chatId": 10, "messageId": 1, "text": "цена?", "author": "Вася", "isMine": false, "system": false, "authorId": 7},
+		{"chatId": 10, "messageId": 2, "text": "Покупатель Вася оплатил заказ #ABCD1234. Лот.", "author": "FunPay", "isMine": false, "system": true, "authorId": 0},
+	} {
+		e.mgr.Dispatch(Event{Type: "message", AccountID: "acc1", Data: d})
+		deadline := time.Now().Add(5 * time.Second)
+		for len(e.host.sentList()) <= i && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if s := e.host.sentList(); len(s) != i+1 || s[i] != want {
+			t.Fatalf("сообщение %d: отправок %d, журнал %v", i+1, len(s), e.logs("autoresponder"))
+		}
+	}
+}
+
+// Пока ответ ждал своей задержки, продавец написал сам: автоответ на обычное сообщение уже не нужен, а
+// благодарность за оплату уходит в любом случае.
+func TestAutoresponderSkipsReplyAfterManualMessage(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	e.host.mu.Lock()
+	e.host.chatList = []map[string]any{{"id": 10, "name": "Вася"}, {"id": 11, "name": "Петя"}}
+	e.host.mu.Unlock()
+	installAutoresponder(t, e, map[string]any{
+		"delay_sec": 1.0, "greet_enabled": false, "rules": "цен => Цена в лоте.", "order_paid_text": "Спасибо за {order}",
+	})
+	e.waitLog("autoresponder", "известных чатов отмечено")
+	send := func(chat, id int, author, text string, mine, system bool, authorID int) {
+		e.mgr.Dispatch(Event{Type: "message", AccountID: "acc1", Data: map[string]any{
+			"chatId": chat, "messageId": id, "text": text, "author": author, "isMine": mine, "system": system, "authorId": authorID}})
+	}
+	send(10, 1, "FunPay", "Покупатель Вася оплатил заказ #ABCD1234. Лот.", false, true, 0)
+	send(10, 2, "Вася", "какая цена?", false, false, 7)
+	send(10, 3, "Me", "Сто рублей", true, false, 1)
+	send(11, 4, "Петя", "какая цена?", false, false, 8)
+	time.Sleep(2500 * time.Millisecond) // задержка ответа: 1 с ±50%
+	got := map[string]bool{}
+	for _, s := range e.host.sentList() {
+		got[s] = true
+	}
+	if len(got) != 2 || !got["acc1|10|Спасибо за ABCD1234"] || !got["acc1|11|Цена в лоте."] {
+		t.Fatalf("%q", e.host.sentList())
+	}
+}
+
+// Слишком медленное выражение в одном правиле не лишает покупателя ответа по остальным.
+func TestAutoresponderSlowRegexSkipsOnlyItsRule(t *testing.T) {
+	e := newEnv(t, 5*time.Second)
+	installAutoresponder(t, e, map[string]any{
+		"delay_sec": 0.0, "greet_enabled": false, "rules": "/^(?!x)(\\d+)+$/ => Это число.\n111 => Единицы.",
+	})
+	e.waitLog("autoresponder", "известных чатов отмечено")
+	e.mgr.Dispatch(Event{Type: "message", AccountID: "acc1", Data: map[string]any{
+		"chatId": 10, "messageId": 1, "text": strings.Repeat("1", 45) + "!", "author": "Вася", "isMine": false, "authorId": 7}})
+	e.waitLog("autoresponder", "слишком медленное")
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.host.sentList()) < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := e.host.sentList(); len(s) != 1 || s[0] != "acc1|10|Единицы." {
+		t.Fatalf("%q, журнал %v", s, e.logs("autoresponder"))
+	}
+}

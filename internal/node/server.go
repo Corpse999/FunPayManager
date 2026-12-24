@@ -27,20 +27,25 @@ const (
 	bodyReadTimeout   = 60 * time.Second // чтение тела /call (до 8 МБ)
 	writeTimeout      = 30 * time.Second // запись ответа /call и одного кадра SSE
 	maxConcurrent     = 32               // одновременных вызовов /call
+	maxImages         = 4                // из них с картинками чата: каждая занимает десятки МБ
+	imageWait         = 30 * time.Second // сколько картинка ждёт места: вместе с загрузкой меньше таймаута панели
 )
 
 // Server — обработчик API ноды.
 type Server struct {
-	hub     *Hub
-	nodeID  string
-	started time.Time
-	methods map[string]handler
-	sem     chan struct{}
+	hub       *Hub
+	nodeID    string
+	started   time.Time
+	methods   map[string]handler
+	sem       chan struct{}
+	images    chan struct{}
+	imageWait time.Duration
 }
 
 // New создаёт обработчик. hub должен быть подключён к core.Config.Emit (hub.Emit).
 func New(c *core.Core, hub *Hub, nodeID string) *Server {
-	return &Server{hub: hub, nodeID: nodeID, started: time.Now(), methods: methods(c), sem: make(chan struct{}, maxConcurrent)}
+	return &Server{hub: hub, nodeID: nodeID, started: time.Now(), methods: methods(c),
+		sem: make(chan struct{}, maxConcurrent), images: make(chan struct{}, maxImages), imageWait: imageWait}
 }
 
 // Handler возвращает http.Handler с ровно тремя маршрутами протокола.
@@ -119,6 +124,21 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.reply(w, rc, http.StatusBadRequest, nodeapi.CallResponse{Error: errUnknownMethod.Error() + ": " + truncateName(req.Method)})
 		return
+	}
+	if req.Method == nodeapi.MChatsImage {
+		// Лишние картинки ждут очереди до общего sem, чтобы не занимать места обычных вызовов.
+		// Место освобождается после записи ответа: до этого картинка остаётся в памяти.
+		wait := time.NewTimer(s.imageWait)
+		defer wait.Stop()
+		select {
+		case s.images <- struct{}{}:
+			defer func() { <-s.images }()
+		case <-r.Context().Done(): // панель отключилась
+			return
+		case <-wait.C:
+			s.reply(w, rc, http.StatusOK, nodeapi.CallResponse{Error: "слишком много картинок сразу, повторите загрузку"})
+			return
+		}
 	}
 	select {
 	case s.sem <- struct{}{}:

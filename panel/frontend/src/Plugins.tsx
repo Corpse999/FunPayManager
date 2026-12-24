@@ -6,7 +6,7 @@ import type {PluginInfo, SettingView} from './types'
 
 const PERMS: Record<string, string> = {
   events: 'получать события (сообщения, заказы, статусы аккаунтов)',
-  actions: 'отправлять сообщения от имени любого вашего аккаунта и читать списки чатов и лотов',
+  actions: 'отправлять сообщения и публиковать ответы на отзывы от имени любого вашего аккаунта, читать списки чатов и лотов',
   ui: 'показывать свои вкладки и уведомления',
   storage: 'хранить свои данные на сервере',
   net: 'выходить в интернет',
@@ -119,6 +119,7 @@ function SettingsModal(props: {serverId: string; plugin: PluginInfo; onClose: ()
       {fields && fields.length === 0 && <Empty>У плагина нет настроек.</Empty>}
       {fields && fields.length > 0 && (
         <>
+          <p className="plugin-note">Эти поля задал плагин <b>{props.plugin.id}</b>, он прочитает всё, что вы введёте. Не вводите golden_key, SECRET_KEY и мастер-пароль: плагинам они не нужны.</p>
           {paged ? (
             <div className="psettings">
               <nav className="psettings-nav" role="tablist" aria-orientation="vertical"

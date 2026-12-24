@@ -13,6 +13,8 @@ export function errMsg(e: unknown): string {
 
 // Сгенерированные типы Wails — классы; наши интерфейсы структурно совместимы с ними.
 const c = <T,>(p: Promise<unknown>) => p as Promise<T>
+// Список: нода может прислать null вместо пустого массива, интерфейс от этого падать не должен.
+const list = <T,>(p: Promise<unknown>) => p.then(v => (Array.isArray(v) ? v as T[] : []))
 
 export const api = {
   vaultExists: () => App.VaultExists(),
@@ -22,31 +24,31 @@ export const api = {
   lock: () => App.Lock(),
   changePassword: (oldPwd: string, newPwd: string) => App.ChangePassword(oldPwd, newPwd),
 
-  listServers: () => c<ServerInfo[]>(App.ListServers()),
+  listServers: () => list<ServerInfo>(App.ListServers()),
   addServer: (name: string, address: string) => c<ServerSecret>(App.AddServer(name, address)),
   updateServer: (id: string, name: string, address: string) => c<ServerInfo>(App.UpdateServer(id, name, address)),
   deleteServer: (id: string) => App.DeleteServer(id),
   serverSecret: (id: string) => c<ServerSecret>(App.ServerSecret(id)),
 
-  listAccounts: () => c<Account[]>(App.ListAccounts()),
+  listAccounts: () => list<Account>(App.ListAccounts()),
   addAccount: (a: AccountInput) => c<Account>(App.AddAccount(a as never)),
   updateAccount: (a: AccountInput) => c<Account>(App.UpdateAccount(a as never)),
   deleteAccount: (id: string) => App.DeleteAccount(id),
-  statuses: () => c<AccountStatus[]>(App.AccountStatuses()),
+  statuses: () => list<AccountStatus>(App.AccountStatuses()),
 
-  getChats: (acc: string) => c<Chat[]>(App.GetChats(acc)),
-  getChatHistory: (acc: string, chat: number, before: number) => c<Message[]>(App.GetChatHistory(acc, chat, before)),
+  getChats: (acc: string) => list<Chat>(App.GetChats(acc)),
+  getChatHistory: (acc: string, chat: number, before: number) => list<Message>(App.GetChatHistory(acc, chat, before)),
   getChatImage: (acc: string, url: string) => App.GetChatImage(acc, url),
   sendMessage: (acc: string, chat: number, text: string) => App.SendMessage(acc, chat, text),
   markChatRead: (acc: string, chat: number) => App.MarkChatRead(acc, chat),
   getUserStatus: (acc: string, user: number) => c<UserStatus>(App.GetUserStatus(acc, user)),
 
-  listTemplates: () => c<Template[]>(App.ListTemplates()),
+  listTemplates: () => list<Template>(App.ListTemplates()),
   addTemplate: (title: string, text: string) => c<Template>(App.AddTemplate(title, text)),
   updateTemplate: (id: number, title: string, text: string) => App.UpdateTemplate(id, title, text),
   deleteTemplate: (id: number) => App.DeleteTemplate(id),
 
-  getLots: (acc: string) => c<Lot[]>(App.GetLots(acc)),
+  getLots: (acc: string) => list<Lot>(App.GetLots(acc)),
   getLotForm: (acc: string, id: number) => c<LotForm>(App.GetLotForm(acc, id)),
   getNewLotForm: (acc: string, node: number) => c<LotForm>(App.GetNewLotForm(acc, node)),
   saveLot: (acc: string, lot: number, node: number, values: Record<string, string | boolean | string[]>, base: Record<string, string | boolean | string[]>) =>
@@ -54,24 +56,24 @@ export const api = {
   deleteLot: (acc: string, lot: number) => App.DeleteLot(acc, lot),
   raiseLots: (acc: string, node: number) => c<RaiseResult>(App.RaiseLots(acc, node)),
 
-  listPlugins: (sid: string) => c<PluginInfo[]>(App.ListPlugins(sid)),
+  listPlugins: (sid: string) => list<PluginInfo>(App.ListPlugins(sid)),
   enablePlugin: (sid: string, id: string) => App.EnablePlugin(sid, id),
   disablePlugin: (sid: string, id: string) => App.DisablePlugin(sid, id),
   reloadPlugin: (sid: string, id: string) => App.ReloadPlugin(sid, id),
-  reloadPlugins: (sid: string) => c<PluginInfo[]>(App.ReloadPlugins(sid)),
-  pluginSettings: (sid: string, id: string) => c<SettingView[]>(App.PluginSettings(sid, id)),
+  reloadPlugins: (sid: string) => list<PluginInfo>(App.ReloadPlugins(sid)),
+  pluginSettings: (sid: string, id: string) => list<SettingView>(App.PluginSettings(sid, id)),
   setPluginSettings: (sid: string, id: string, v: Record<string, unknown>) => App.SetPluginSettings(sid, id, v),
-  pluginTabs: () => c<TabInfo[]>(App.PluginTabs()),
+  pluginTabs: () => list<TabInfo>(App.PluginTabs()),
   renderPluginTab: (sid: string, p: string, t: string) => App.RenderPluginTab(sid, p, t),
   pluginTabAction: (sid: string, p: string, t: string, a: string, v: Record<string, unknown>) => App.PluginTabAction(sid, p, t, a, v),
   /** Открывает системный диалог выбора папки; null — пользователь отменил. */
   installPlugin: (sid: string) => c<PluginInfo | null>(App.InstallPlugin(sid)),
   deletePlugin: (sid: string, id: string) => App.DeletePlugin(sid, id),
 
-  recentLogs: (n: number) => c<LogEntry[]>(App.RecentLogs(n)),
+  recentLogs: (n: number) => list<LogEntry>(App.RecentLogs(n)),
   clearLogs: (serverID: string) => App.ClearLogs(serverID),
 
-  legacyAccounts: () => c<AccountPublic[]>(App.LegacyAccounts()),
+  legacyAccounts: () => list<AccountPublic>(App.LegacyAccounts()),
   migrateAccounts: (serverId: string, ids: string[]) => c<MigrateResult>(App.MigrateAccounts(serverId, ids)),
 
   appVersion: () => App.AppVersion(),

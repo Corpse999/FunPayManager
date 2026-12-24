@@ -22,6 +22,14 @@ var MAX_CHATS = 800;     // лимит значения в storage 256 КБ
 var KEEP_MARKS = 30 * DAY; // сколько помнить сработавшие правила и заказы
 var MAX_HISTORY = 30;
 var CALL_COOLDOWN = 5 * 60 * 1000; // не чаще одного уведомления о вызове продавца на чат
+var MAX_SEND = 2000; // длиннее FunPay не принимает
+// Ответ уходит не раньше: сообщения одного опроса приходят подряд, и среди них может быть ваш собственный ответ.
+var MIN_DELAY = 400;
+var SLOW_PAUSE = 10 * 60 * 1000; // на сколько отключается слишком медленное регулярное выражение
+var SLOW_PER_MINUTE = 1000;      // сколько мс поиска в минуту разрешено одному выражению
+var REGEX_PER_MESSAGE = 2000;    // сколько мс занимают все выражения на одном сообщении: обработчик прерывается через 5 с
+var SEND_MAX = 2 * 60 * 1000;    // дольше отправка не длится: следующий ответ чата её больше не ждёт
+var STALE = 10 * 60 * 1000;      // ответ, который настолько опоздал, уже не нужен
 
 // ---------- утилиты ----------
 
@@ -95,8 +103,10 @@ var names = load(STORE_NAMES, {});
 var seen = {};          // messageId -> true, защита от повторной обработки
 var seenOrder = [];
 var manualAt = {};      // chatKey -> время последнего ручного сообщения
+var manualId = {};      // chatKey -> его messageId (на сайте они растут)
+var outbox = {};        // chatKey -> {jobs: [{question, wait, run, cancel}], busy} — ответы, ждущие отправки; busy — время начала текущей
 var botSent = {};       // chatKey -> [{t: нормализованный текст, at}] — наши недавние ответы
-var recent = {};        // chatKey -> [время автоответа] за последние 10 минут
+var recent = {};        // chatKey -> [{at, soft}] — автоответы за последние 10 минут; soft — ещё не отправлен
 var seeding = {};
 var saveTimer = null;
 var lastTest = null;
@@ -276,16 +286,45 @@ function parseRules() {
   return list;
 }
 
+// testRegex не даёт выражению занять плагин: текст пишет покупатель, и на тяжёлом выражении поиск идёт очень долго.
+// Приложение прерывает поиск через секунду, а выражение, которое тратит больше секунды в минуту, отключается.
+function testRegex(m, raw, label) {
+  var start = Date.now();
+  if (m.slowUntil && start < m.slowUntil) return false;
+  if (!m.since || start - m.since > 60 * 1000) { m.since = start; m.spent = 0; }
+  var hit = false, stopped = false;
+  try {
+    hit = m.re.test(raw);
+  } catch (e) {
+    stopped = true;
+  }
+  m.spent += Date.now() - start;
+  if (stopped || m.spent > SLOW_PER_MINUTE) {
+    m.slowUntil = Date.now() + SLOW_PAUSE;
+    fpm.log.warn("правило «" + label + "»: регулярное выражение слишком медленное и отключено на 10 минут, упростите его");
+  }
+  return hit;
+}
+
 function matchRules(text) {
   var t = norm(text);
   var raw = String(text || "");
   var out = [];
+  var spent = 0;
   var rules = parseRules();
   for (var i = 0; i < rules.length; i++) {
     var r = rules[i];
     for (var j = 0; j < r.matchers.length; j++) {
-      var m = r.matchers[j];
-      if (m.re ? m.re.test(raw) : hasWordPrefix(t, m.word)) {
+      var m = r.matchers[j], hit = false;
+      if (m.re) {
+        if (spent >= REGEX_PER_MESSAGE) continue; // остальные выражения проверим на следующем сообщении
+        var start = Date.now();
+        hit = testRegex(m, raw, r.label);
+        spent += Date.now() - start;
+      } else {
+        hit = hasWordPrefix(t, m.word);
+      }
+      if (hit) {
         out.push(r);
         break;
       }
@@ -408,10 +447,31 @@ function isBotEcho(key, text) {
   return false;
 }
 
-function underLimit(key, now) {
-  var list = (recent[key] || []).filter(function (t) { return now - t < 10 * 60 * 1000; });
-  recent[key] = list;
-  return list.length < num("chat_limit", 4, 1, 100);
+// Лимит автоответов на чат. Ответ на сообщение (soft) занимает место условно, пока ждёт отправки: если за это время
+// пришло уведомление о заказе, последнее место достаётся ему.
+function takeSlot(key, soft) {
+  var now = Date.now();
+  var list = recent[key] = (recent[key] || []).filter(function (x) { return now - x.at < 10 * 60 * 1000; });
+  if ((soft ? list.length : sentCount(key)) >= num("chat_limit", 4, 1, 100)) return null;
+  var slot = { at: now, soft: soft };
+  list.push(slot);
+  return slot;
+}
+
+function sentCount(key) {
+  return (recent[key] || []).filter(function (x) { return !x.soft; }).length;
+}
+
+// keepSlot закрепляет условно занятое место; false — его уже заняли уведомления о заказах.
+function keepSlot(key, slot) {
+  if (!slot.soft) return true;
+  if (sentCount(key) >= num("chat_limit", 4, 1, 100)) return false;
+  slot.soft = false;
+  return true;
+}
+
+function freeSlot(key, slot) {
+  recent[key] = (recent[key] || []).filter(function (x) { return x !== slot; });
 }
 
 function anyReviewTemplate() {
@@ -429,35 +489,122 @@ function cutChars(s, n) {
   return out;
 }
 
+// Вы недавно писали в этот чат сами: диалог ведёте вы, автоответчик молчит.
+function manualPause(key, now) {
+  return !!manualAt[key] && now - manualAt[key] < num("manual_pause_min", 30, 0, 1440) * 60 * 1000;
+}
+
+// Ответили ли вы сами на сообщение q = {id, at} (ваше сообщение новее). История могла прийти с опозданием,
+// поэтому сравниваем номера сообщений, а время — только если номера нет.
+function answered(key, q) {
+  if (!manualAt[key]) return false;
+  return q.id && manualId[key] ? manualId[key] > q.id : manualAt[key] >= q.at;
+}
+
+// Ответы одного чата уходят по одному и в том порядке, в котором поставлены.
+function later(key, delay, job) {
+  var box = outbox[key] = outbox[key] || { jobs: [], busy: 0 };
+  job.due = Date.now() + delay;
+  box.jobs.push(job);
+  var fire = function () { job.ready = true; pump(key); };
+  try {
+    setTimeout(fire, delay);
+  } catch (e) {
+    fire(); // кончились таймеры: отправляем без задержки
+  }
+}
+
+// pump отправляет первый ответ чата, если его задержка прошла, а предыдущий уже отправлен. Срабатывание таймера может
+// потеряться (очередь плагина полна), поэтому такой ответ отправит следующий вызов по времени due.
+function pump(key) {
+  var box = outbox[key], now = Date.now();
+  if (!box || (box.busy && now - box.busy < SEND_MAX)) return;
+  box.busy = 0;
+  while (box.jobs.length) {
+    var j = box.jobs[0];
+    if (!j.cancelled && j.wait && now - j.due < SEND_MAX) return; // место в очереди занято, но ответ ещё проверяется
+    if (!j.cancelled && !j.ready && now < j.due) return; // дождёмся его таймера
+    box.jobs.shift();
+    if (j.cancelled) continue;
+    if (j.wait || now - j.due > STALE) {
+      j.cancel();
+      continue;
+    }
+    box.busy = now;
+    if (j.run(function () { if (box.busy === now) box.busy = 0; pump(key); })) return;
+    box.busy = 0;
+  }
+  delete outbox[key];
+}
+
+// Вы ответили сами: ждущие ответы на более ранние вопросы отменяются сразу, чтобы их отметки и место в лимите
+// не помешали ответить на следующий вопрос.
+function cancelAnswered(key) {
+  if (!outbox[key]) return;
+  outbox[key].jobs.forEach(function (j) {
+    if (j.cancelled || !j.question || !answered(key, j.question)) return;
+    j.cancelled = true;
+    j.cancel();
+  });
+}
+
+// meta.slot — место в лимите чата (takeSlot).
 // meta.reviewOrder задан — текст публикуется ответом продавца на отзыв к этому заказу, а не в чат.
+// meta.question = {id, at, call} — ответ на сообщение покупателя: не отправляем, если вы уже ответили сами.
+// meta.wait — поставить в очередь, но не отправлять, пока у возвращённого задания не снимут wait (и не вызовут pump).
 function send(accountId, chatId, key, text, meta) {
-  var doSend = function () {
+  if (!meta.reviewOrder) {
+    var cut = cutChars(text, MAX_SEND);
+    if (cut !== text) fpm.log.warn("ответ в чат " + chatId + " длиннее " + MAX_SEND + " символов и обрезан: сократите тексты в настройках");
+    text = cut;
+  }
+  var cancel = function () { // ответ не отправлялся: место в лимите свободно
+    freeSlot(key, meta.slot);
+    if (meta.onFail) meta.onFail();
+  };
+  var report = function (err) {
+    fpm.log.error(meta.reviewOrder
+      ? "не удалось ответить на отзыв к заказу #" + meta.reviewOrder + ":"
+      : "не удалось отправить автоответ в чат " + chatId + ":", String(err));
+  };
+  var base = num("delay_sec", 3, 0, 60) * 1000;
+  // run возвращает true, если отправка началась; тогда по её завершении вызывается done
+  var job = { question: meta.question, wait: !!meta.wait, cancel: cancel, run: function (done) {
+    var q = meta.question;
+    // команда вызова работает и во время паузы после вашего сообщения
+    if ((q && !q.call && manualPause(key, Date.now())) || !keepSlot(key, meta.slot)) {
+      cancel();
+      return false;
+    }
     var op;
-    if (meta.reviewOrder) {
-      op = fpm.orders.replyReview(accountId, meta.reviewOrder, cutChars(text, 999));
-    } else {
-      rememberSent(key, text);
-      op = fpm.chats.send(accountId, chatId, text);
+    try {
+      if (meta.reviewOrder) {
+        op = fpm.orders.replyReview(accountId, meta.reviewOrder, cutChars(text, 999));
+      } else {
+        rememberSent(key, text);
+        op = fpm.chats.send(accountId, chatId, text);
+      }
+    } catch (e) {
+      report(e);
+      cancel();
+      return false;
     }
     op.then(function () {
+      done();
       meta.kinds.forEach(bump);
       addHistory({ at: Date.now(), acc: accountId, chat: chatId, buyer: meta.buyer, what: meta.kinds.join(", ") });
       fpm.ui.refresh("main");
     }, function (err) {
-      fpm.log.error(meta.reviewOrder
-        ? "не удалось ответить на отзыв к заказу #" + meta.reviewOrder + ":"
-        : "не удалось отправить автоответ в чат " + chatId + ":", String(err));
+      // место в лимите не освобождаем: иначе чат, в который сайт не принимает сообщения, израсходовал бы попытками
+      // лимит отправки всего аккаунта
+      report(err);
       if (meta.onFail) meta.onFail();
+      done();
     });
-  };
-  var base = num("delay_sec", 3, 0, 60) * 1000;
-  var delay = base ? Math.round(base * (0.5 + Math.random())) : 0;
-  if (!delay) return doSend();
-  try {
-    setTimeout(doSend, delay);
-  } catch (e) {
-    doSend(); // кончились таймеры: отправляем без задержки
-  }
+    return true;
+  } };
+  later(key, Math.max(MIN_DELAY, Math.round(base * (0.5 + Math.random()))), job);
+  return job;
 }
 
 // ---------- обработка событий ----------
@@ -476,7 +623,11 @@ function onMessage(ev) {
       names[acc] = String(d.author);
       try { fpm.storage.set(STORE_NAMES, names); } catch (e) { /* не критично */ }
     }
-    if (!isBotEcho(key, d.text)) manualAt[key] = now; // вы ответили сами
+    if (!isBotEcho(key, d.text)) { // вы ответили сами
+      manualAt[key] = now;
+      manualId[key] = Math.max(manualId[key] || 0, Number(d.messageId) || 0);
+      cancelAnswered(key);
+    }
     chatState(key).a = now;
     save();
     return;
@@ -509,8 +660,14 @@ function onMessage(ev) {
 
   if (!seeded[acc]) seedAccount(acc);
   var st = chatState(key);
+  var question = { id: Number(d.messageId) || 0, at: now, call: false };
+  if (question.id && answered(key, question)) { // вопрос дочитан из истории позже вашего ответа на него
+    st.a = now;
+    save();
+    return;
+  }
   var p = plan(d.text, author, st, now, {
-    manual: manualAt[key] && now - manualAt[key] < num("manual_pause_min", 30, 0, 1440) * 60 * 1000,
+    manual: manualPause(key, now),
     // пока старые чаты не отмечены, не приветствуем: иначе поздороваемся со всеми давними покупателями
     canGreet: seeded[acc] || bool("greet_old_chats")
   });
@@ -523,7 +680,8 @@ function onMessage(ev) {
     fpm.log.info("покупатель " + author + " вызвал продавца в чате " + d.chatId);
     bump("calls");
   }
-  if (!p.parts.length || !underLimit(key, now)) {
+  var slot = p.parts.length ? takeSlot(key, true) : null;
+  if (!slot) {
     save();
     return;
   }
@@ -537,17 +695,18 @@ function onMessage(ev) {
     if (part.kind === "rule") st.r[part.rule] = now;
     if (kinds.indexOf(part.kind) < 0) kinds.push(part.kind);
   });
-  recent[key].push(now);
   save();
 
   var text = p.parts.map(function (x) { return x.text; }).filter(function (x) { return x; }).join("\n\n");
-  if (text.length > 5000) text = text.slice(0, 5000);
-  send(acc, d.chatId, key, text, { kinds: kinds, buyer: author, onFail: function () {
-    // ответ не доставлен: снимаем отметки, чтобы следующий вопрос покупателя получил ответ
+  question.call = !!p.call;
+  send(acc, d.chatId, key, text, { kinds: kinds, buyer: author, slot: slot, question: question, onFail: function () {
+    // ответ не ушёл: снимаем отметки, чтобы следующий вопрос покупателя получил ответ.
+    // Только свои (со временем now): остальные поставили другие ответы.
     var cs = chatState(key);
-    cs.g = prev.g;
-    cs.w = prev.w;
+    if (cs.g === now) cs.g = prev.g;
+    if (cs.w === now) cs.w = prev.w;
     Object.keys(prev.r).forEach(function (id) {
+      if (cs.r[id] !== now) return;
       if (prev.r[id]) cs.r[id] = prev.r[id]; else delete cs.r[id];
     });
     save();
@@ -570,16 +729,48 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
   var st = chatState(key);
   var orderKey = "order:" + sys.kind + ":" + sys.order;
   if (st.r[orderKey]) return;
+  var slot = takeSlot(key, false); // сразу, пока место не занял ответ на следующее сообщение
+  if (!slot) {
+    fpm.log.warn("достигнут лимит автоответов в чате " + chatId + ", на уведомление о заказе #" + sys.order + " ответ не отправлен");
+    return;
+  }
   st.r[orderKey] = now; // ставим сразу: повторное уведомление, пришедшее во время проверки, не ответит дважды
   st.a = now;
   saveNow();
-  var unmark = function () {
+  var job = null;
+  var release = function () {
+    freeSlot(key, slot);
+    if (!job) return;
+    job.cancelled = true;
+    pump(key);
+  };
+  var forget = function () { // уведомление придёт ещё раз — попробуем снова
     delete chatState(key).r[orderKey];
     saveNow();
   };
+  var unmark = function () {
+    release();
+    forget();
+  };
+  var ask = function (call, what, then) { // запрос может и сразу бросить исключение: одновременных запросов слишком много
+    var failed = function (err) {
+      unmark();
+      fpm.log.warn("не удалось " + what + " #" + sys.order + ": " + String(err));
+    };
+    try {
+      call().then(then, failed);
+    } catch (e) {
+      failed(e);
+    }
+  };
+  var meta = { kinds: [sys.kind], buyer: sys.buyer, slot: slot, onFail: forget };
+  if (sys.kind !== "review") { // место в очереди занимаем до проверки: ответ на следующий вопрос не должен её обогнать
+    meta.wait = true;
+    job = send(acc, chatId, key, fill(tpl, sys), meta);
+  }
   // Покупатель из уведомления должен быть собеседником в этом чате. Иначе покупатель — мы сами
   // (заказ сделан с этого аккаунта), и благодарить некого.
-  fpm.chats.list(acc).then(function (list) {
+  ask(function () { return fpm.chats.list(acc); }, "проверить чат " + chatId + " для заказа", function (list) {
     var ch = null;
     (list || []).forEach(function (c) { if (c && c.id === chatId) ch = c; });
     if (!ch || !ch.name) {
@@ -587,20 +778,18 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
       unmark();
       return;
     }
-    if (norm(ch.name) !== norm(sys.buyer)) return;
-    if (!underLimit(key, Date.now())) {
-      unmark();
+    if (norm(ch.name) !== norm(sys.buyer)) {
+      release();
       return;
     }
-    recent[key].push(Date.now());
-    var meta = { kinds: [sys.kind], buyer: sys.buyer, onFail: unmark };
-    if (sys.kind !== "review") {
-      send(acc, chatId, key, fill(tpl, sys), meta);
+    if (job) {
+      job.wait = false;
+      pump(key);
       return;
     }
     // Отзыв: смотрим оценку на странице заказа, берём шаблон этой оценки и не трогаем уже написанный вами ответ.
     meta.reviewOrder = sys.order;
-    fpm.orders.review(acc, sys.order).then(function (r) {
+    ask(function () { return fpm.orders.review(acc, sys.order); }, "прочитать отзыв к заказу", function (r) {
       if (!r || !r.exists) {
         fpm.log.warn("отзыв к заказу #" + sys.order + " не найден на странице заказа, ответ не опубликован");
         unmark();
@@ -608,22 +797,18 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
       }
       if (r.hasReply) {
         fpm.log.info("у отзыва к заказу #" + sys.order + " уже есть ответ продавца, не заменяем");
+        release();
         return;
       }
       var stars = Number(r.stars);
       var rtpl = stars >= 1 && stars <= 5 ? str("review_" + stars) : "";
       if (!rtpl) {
         fpm.log.info("отзыв к заказу #" + sys.order + ": " + r.stars + "★, для этой оценки ответ не задан");
+        release();
         return;
       }
       send(acc, chatId, key, fill(rtpl, { buyer: sys.buyer, order: sys.order, stars: String(stars), lot: String(r.lot || "") }), meta);
-    }, function (err) {
-      unmark(); // попробуем снова, если уведомление придёт ещё раз
-      fpm.log.warn("не удалось прочитать отзыв к заказу #" + sys.order + ": " + String(err));
     });
-  }, function (err) {
-    unmark(); // попробуем снова, если уведомление придёт ещё раз
-    fpm.log.warn("не удалось проверить чат " + chatId + " для заказа #" + sys.order + ": " + String(err));
   });
 }
 

@@ -9,8 +9,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dlclark/regexp2/v2"
 	"github.com/dop251/goja"
 )
+
+// regexTimeout — предел одного поиска по регулярному выражению. Interrupt останавливает JS, но не уже идущий
+// поиск: без предела тяжёлое выражение и подобранный текст сообщения заняли бы поток плагина навсегда.
+const regexTimeout = time.Second
+
+func init() { regexp2.DefaultMatchTimeout = regexTimeout }
 
 var errQueueFull = errors.New("очередь плагина переполнена")
 

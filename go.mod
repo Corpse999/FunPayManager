@@ -6,6 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
+	github.com/dlclark/regexp2/v2 v2.11.0
 	github.com/dop251/goja v0.0.0-20261108153707-d8dfb4d8b999
 	github.com/google/uuid v1.6.0
 	golang.org/x/crypto v0.61.0
@@ -16,7 +17,6 @@ require (
 
 require (
 	github.com/andybalholm/cascadia v1.3.5 // indirect
-	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 // indirect

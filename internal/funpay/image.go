@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"image"
-	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -23,7 +23,7 @@ const (
 // ErrImageNotAllowed - адрес картинки не https или не на хосте FunPay.
 var ErrImageNotAllowed = errors.New("funpay: image URL not allowed")
 
-// ErrBadImage - ответ не картинка JPEG/PNG/GIF, битый файл или слишком большая картинка.
+// ErrBadImage - ответ не картинка JPEG/PNG, битый файл или слишком большая картинка.
 var ErrBadImage = errors.New("funpay: unsupported or too large image")
 
 // imageHostAllowed: картинки чата лежат на funpay.com / sfunpay.com (и их поддоменах).
@@ -49,7 +49,9 @@ func (c *Client) imageHostAllowed(u *url.URL) bool {
 
 // FetchImage скачивает картинку из чата через транспорт аккаунта (тот же прокси),
 // но без cookie и без редиректов, и возвращает её как data:-URL.
-// Принимаются только JPEG/PNG/GIF (по содержимому) не больше maxImagePixels; SVG и прочее отклоняются.
+// Принимаются только JPEG/PNG (по содержимому) не больше maxImagePixels; SVG и прочее отклоняются.
+// GIF и анимированный PNG не принимаются: предел размера не ограничивает число кадров, и маленький файл
+// занимает гигабайты в WebView.
 func (c *Client) FetchImage(ctx context.Context, rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil || u.Host == "" || !c.imageHostAllowed(u) {
@@ -60,7 +62,7 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) (string, error) 
 		return "", ErrImageNotAllowed
 	}
 	req.Header.Set("User-Agent", c.ua)
-	req.Header.Set("Accept", "image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.5")
+	req.Header.Set("Accept", "image/png,image/jpeg,*/*;q=0.5")
 
 	hc := &http.Client{
 		Transport: c.hc.Transport,
@@ -87,7 +89,7 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) (string, error) 
 	}
 	ct := http.DetectContentType(data)
 	switch ct {
-	case "image/jpeg", "image/png", "image/gif":
+	case "image/jpeg", "image/png":
 	default:
 		return "", ErrBadImage
 	}
@@ -98,5 +100,27 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string) (string, error) 
 	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return "", ErrBadImage
 	}
+	if ct == "image/png" && animatedPNG(data) {
+		return "", ErrBadImage
+	}
 	return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+// animatedPNG сообщает, есть ли в PNG блок acTL (признак анимации). По спецификации он стоит до первого IDAT,
+// иначе браузер показывает файл как обычную картинку.
+func animatedPNG(b []byte) bool {
+	for p := 8; p+8 <= len(b); { // 8 - подпись файла; блок: длина, тип, данные, CRC
+		n := binary.BigEndian.Uint32(b[p:])
+		switch string(b[p+4 : p+8]) {
+		case "acTL":
+			return true
+		case "IDAT":
+			return false
+		}
+		if uint64(n) > uint64(len(b)) {
+			return false
+		}
+		p += 12 + int(n)
+	}
+	return false
 }

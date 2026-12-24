@@ -218,7 +218,7 @@ func (c *Core) GetChatImage(ctx context.Context, accountID, imageURL string) (st
 			return "", errText("Картинка не с сервера FunPay, загрузка отменена")
 		}
 		if errors.Is(err, funpay.ErrBadImage) {
-			return "", errText("Файл не картинка JPEG/PNG/GIF или слишком большой")
+			return "", errText("Показываются только картинки JPEG и PNG размером до 8 МБ")
 		}
 		return "", c.wrap(err, w.secrets()...)
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"regexp"
 	"sync"
 	"time"
 
@@ -15,9 +14,6 @@ import (
 )
 
 const profileRefresh = 10 * time.Minute
-
-// orderRefRe — номер заказа в тексте: так выглядят уведомления FunPay о заказах.
-var orderRefRe = regexp.MustCompile(`#[A-Za-z0-9]{6,12}`)
 
 type worker struct {
 	c    *Core
@@ -274,6 +270,10 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 		if ev.Message == nil {
 			return
 		}
+		if ev.Pending { // то же сообщение придёт из истории уже проверенным
+			c.emit("fp:event", EventDTO{AccountID: id, Type: string(funpay.EventChatsChanged), ChatID: ev.ChatID})
+			return
+		}
 		m := w.fullMessage(ctx, cl, ev)
 		if !m.MineKnown {
 			// Авторство неизвестно: плагинам не отдаём (автоответчик мог бы ответить сам себе),
@@ -282,7 +282,9 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 			return
 		}
 		dto := toMessageDTO(m)
-		c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto})
+		if !ev.Missed { // панель на каждое событие перечитывает чат: хватает события о последнем сообщении
+			c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto})
+		}
 		c.dispatch(w.s, plugins.Event{Type: "message", AccountID: id, Data: map[string]any{
 			"chatId": ev.ChatID, "text": m.Text, "author": m.Author, "isMine": m.Mine, "messageId": m.ID,
 			"system": m.System, "authorId": m.AuthorID,
@@ -316,7 +318,7 @@ func (w *worker) fullMessage(ctx context.Context, cl *funpay.Client, ev funpay.E
 	m := *ev.Message
 	m.ChatID = ev.ChatID
 	fromHistory := m.AuthorID != 0 || m.System
-	if m.MineKnown && (fromHistory || !orderRefRe.MatchString(m.Text)) {
+	if m.MineKnown && (fromHistory || !funpay.MentionsOrder(m.Text)) {
 		return m
 	}
 	if m.MineKnown {

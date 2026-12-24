@@ -11,6 +11,7 @@ import {LotsView} from './Lots'
 import {PluginsView} from './Plugins'
 import {PluginTabView} from './PluginTab'
 import {LogView} from './Log'
+import {ErrorBoundary} from './ErrorBoundary'
 import {ServersView} from './Servers'
 import type {Account, AccountStatus, Chat, FpEvent, PluginUIEvent, ServerInfo, TabInfo} from './types'
 
@@ -231,6 +232,8 @@ function Main(props: {onLocked: (notice?: string) => void}) {
             ))}
           </nav>
           <main className="content">
+            {/* сбой одного раздела не должен закрывать меню и «Заблокировать» */}
+            <ErrorBoundary key={view} resetKey={accountId}>
             {view === 'chats' && <ChatsView />}
             {view === 'lots' && <LotsView />}
             {view === 'servers' && <ServersView />}
@@ -239,6 +242,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
             {view === 'log' && <LogView />}
             {view === 'settings' && <SettingsView onLocked={notice => { clearChatUi(); props.onLocked(notice) }} />}
             {activeTab && <PluginTabView key={tabKey(activeTab)} serverId={activeTab.server_id} pluginId={activeTab.plugin_id} tabId={activeTab.id} title={activeTab.title} />}
+            </ErrorBoundary>
           </main>
         </div>
         <div className="toasts" aria-live="polite">
