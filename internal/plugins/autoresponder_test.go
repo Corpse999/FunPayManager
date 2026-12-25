@@ -11,6 +11,12 @@ import (
 // installAutoresponder копирует plugins/autoresponder во временный каталог плагинов и включает его.
 func installAutoresponder(t *testing.T, e *env, settings map[string]any) {
 	t.Helper()
+	installAutoresponderWith(t, e, settings, func(js string) string { return js })
+}
+
+// installAutoresponderWith — installAutoresponder с изменённым main.js (например, с короткими паузами).
+func installAutoresponderWith(t *testing.T, e *env, settings map[string]any, patch func(js string) string) {
+	t.Helper()
 	src := filepath.Join("..", "..", "plugins", "autoresponder")
 	dst := filepath.Join(e.dir, "autoresponder")
 	if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -20,6 +26,9 @@ func installAutoresponder(t *testing.T, e *env, settings map[string]any) {
 		b, err := os.ReadFile(filepath.Join(src, f))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if f == "main.js" {
+			b = []byte(patch(string(b)))
 		}
 		if err := os.WriteFile(filepath.Join(dst, f), b, 0o644); err != nil {
 			t.Fatal(err)

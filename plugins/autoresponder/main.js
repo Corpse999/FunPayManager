@@ -18,6 +18,7 @@ var STORE_SEEDED = "seeded";   // { accountId: true } — старые чаты 
 var STORE_STATS = "stats";
 var STORE_HISTORY = "history";
 var STORE_NAMES = "usernames"; // { accountId: имя аккаунта на FunPay }
+var STORE_REVIEWS = "reviews"; // { accountId:заказ: отзыв, на который ещё не ответили }
 var MAX_CHATS = 800;     // лимит значения в storage 256 КБ
 var KEEP_MARKS = 30 * DAY; // сколько помнить сработавшие правила и заказы
 var MAX_HISTORY = 30;
@@ -30,6 +31,16 @@ var SLOW_PER_MINUTE = 1000;      // сколько мс поиска в мину
 var REGEX_PER_MESSAGE = 2000;    // сколько мс занимают все выражения на одном сообщении: обработчик прерывается через 5 с
 var SEND_MAX = 2 * 60 * 1000;    // дольше отправка не длится: следующий ответ чата её больше не ждёт
 var STALE = 10 * 60 * 1000;      // ответ, который настолько опоздал, уже не нужен
+
+// Паузы между попытками ответить на отзыв: уведомление о нём приходит один раз, а сайт может не ответить
+// или показать отзыв на странице заказа не сразу.
+var REVIEW_RETRY = [15000, 60000, 180000, 600000, 1800000];
+var REVIEW_MAX_WAIT = 1800000; // дольше самой длинной паузы не ждём, даже если часы перевели назад
+var REVIEW_BUSY = 4 * 60 * 1000;   // дольше попытка (три запроса) не длится
+var REVIEW_OFFLINE = 5 * 60 * 1000; // пауза, пока аккаунт не подключён; его подключение её прерывает
+var REVIEW_LIMITED = 60000;        // пауза, если нода отклонила запрос из-за частоты
+var REVIEW_MAX_AGE = 7 * DAY;      // сколько ждать подключения, не расходуя попытки
+var MAX_REVIEWS = 200; // сколько отзывов могут ждать ответа одновременно
 
 // ---------- утилиты ----------
 
@@ -100,6 +111,11 @@ function load(key, def) {
 var chats = load(STORE_CHATS, {});
 var seeded = load(STORE_SEEDED, {});
 var names = load(STORE_NAMES, {});
+var reviews = load(STORE_REVIEWS, {}); // ждут ответа: {acc, chat, buyer, order, tries, since, at, off}; at — время следующей попытки, off — аккаунт не подключён
+var onlineAt = {};      // accountId -> когда аккаунт подключился
+var accState = {};      // accountId -> последнее известное состояние аккаунта
+var reviewBusy = 0;     // время начала текущей попытки
+var reviewTimer = null;
 var seen = {};          // messageId -> true, защита от повторной обработки
 var seenOrder = [];
 var manualAt = {};      // chatKey -> время последнего ручного сообщения
@@ -549,25 +565,19 @@ function cancelAnswered(key) {
 }
 
 // meta.slot — место в лимите чата (takeSlot).
-// meta.reviewOrder задан — текст публикуется ответом продавца на отзыв к этому заказу, а не в чат.
 // meta.question = {id, at, call} — ответ на сообщение покупателя: не отправляем, если вы уже ответили сами.
 // meta.wait — поставить в очередь, но не отправлять, пока у возвращённого задания не снимут wait (и не вызовут pump).
 function send(accountId, chatId, key, text, meta) {
-  if (!meta.reviewOrder) {
-    var cut = cutChars(text, MAX_SEND);
-    if (cut !== text) fpm.log.warn("ответ в чат " + chatId + " длиннее " + MAX_SEND + " символов и обрезан: сократите тексты в настройках");
-    text = cut;
-  }
+  var cut = cutChars(text, MAX_SEND);
+  if (cut !== text) fpm.log.warn("ответ в чат " + chatId + " длиннее " + MAX_SEND + " символов и обрезан: сократите тексты в настройках");
+  text = cut;
   var cancel = function () { // ответ не отправлялся: место в лимите свободно
     freeSlot(key, meta.slot);
     if (meta.onFail) meta.onFail();
   };
   var report = function (err) {
-    fpm.log.error(meta.reviewOrder
-      ? "не удалось ответить на отзыв к заказу #" + meta.reviewOrder + ":"
-      : "не удалось отправить автоответ в чат " + chatId + ":", String(err));
+    fpm.log.error("не удалось отправить автоответ в чат " + chatId + ":", String(err));
   };
-  var base = num("delay_sec", 3, 0, 60) * 1000;
   // run возвращает true, если отправка началась; тогда по её завершении вызывается done
   var job = { question: meta.question, wait: !!meta.wait, cancel: cancel, run: function (done) {
     var q = meta.question;
@@ -578,12 +588,8 @@ function send(accountId, chatId, key, text, meta) {
     }
     var op;
     try {
-      if (meta.reviewOrder) {
-        op = fpm.orders.replyReview(accountId, meta.reviewOrder, cutChars(text, 999));
-      } else {
-        rememberSent(key, text);
-        op = fpm.chats.send(accountId, chatId, text);
-      }
+      rememberSent(key, text);
+      op = fpm.chats.send(accountId, chatId, text);
     } catch (e) {
       report(e);
       cancel();
@@ -603,8 +609,145 @@ function send(accountId, chatId, key, text, meta) {
     });
     return true;
   } };
-  later(key, Math.max(MIN_DELAY, Math.round(base * (0.5 + Math.random()))), job);
+  later(key, replyDelay(), job);
   return job;
+}
+
+function replyDelay() {
+  return Math.max(MIN_DELAY, Math.round(num("delay_sec", 3, 0, 60) * 1000 * (0.5 + Math.random())));
+}
+
+// ---------- ответы на отзывы ----------
+
+function saveReviews() {
+  try {
+    fpm.storage.set(STORE_REVIEWS, reviews);
+  } catch (e) {
+    fpm.log.error("не удалось сохранить список отзывов без ответа:", String(e));
+  }
+}
+
+function addReview(acc, chatId, sys) {
+  var keys = Object.keys(reviews);
+  if (keys.length >= MAX_REVIEWS) {
+    var old = keys.reduce(function (a, b) { return reviews[a].at <= reviews[b].at ? a : b; });
+    giveUpReview(old, "слишком много отзывов ждут ответа");
+  }
+  reviews[acc + ":" + sys.order] = { acc: acc, chat: chatId, buyer: sys.buyer, order: sys.order, tries: 0, since: Date.now(), at: Date.now() + replyDelay() };
+  saveReviews();
+  pumpReviews();
+}
+
+// pumpReviews отвечает на отзывы по одному и ставит таймер на ближайшую попытку. Срабатывание таймера может
+// потеряться (очередь плагина полна), поэтому её вызывает и каждое новое сообщение.
+function pumpReviews() {
+  var now = Date.now();
+  if (reviewBusy && now - reviewBusy < REVIEW_BUSY) return;
+  reviewBusy = 0;
+  if (reviewTimer !== null) clearTimeout(reviewTimer);
+  reviewTimer = null;
+  var next = null;
+  Object.keys(reviews).forEach(function (k) {
+    reviews[k].at = Math.min(reviews[k].at, now + REVIEW_MAX_WAIT); // часы могли перевести назад
+    if (next === null || reviews[k].at < reviews[next].at) next = k;
+  });
+  if (next === null) return;
+  var wait = reviews[next].at - now;
+  if (wait <= 0) {
+    answerReview(next);
+    return;
+  }
+  try {
+    reviewTimer = setTimeout(function () { reviewTimer = null; pumpReviews(); }, wait);
+  } catch (e) { /* кончились таймеры: попытку сделает следующее сообщение */ }
+}
+
+function giveUpReview(k, why) {
+  var p = reviews[k];
+  delete reviews[k];
+  delete chatState(p.acc + ":" + p.chat).r["order:review:" + p.order]; // уведомление придёт ещё раз — попробуем снова
+  saveNow();
+  fpm.log.error("не удалось ответить на отзыв к заказу #" + p.order + ": " + why + "; ответьте вручную");
+  fpm.ui.notify("Отзыв к заказу #" + p.order + " остался без ответа");
+}
+
+// answerReview: проверяет, что отзыв оставил собеседник из чата, читает оценку на странице заказа и публикует ответ.
+// Каждая попытка читает страницу заново, поэтому уже опубликованный ответ (ваш или автоответчика) не заменяется.
+function answerReview(k) {
+  var p = reviews[k], started = reviewBusy = Date.now(), closed = false;
+  var finish = function (note) { // отзыв больше не ждёт ответа
+    if (closed) return;
+    closed = true;
+    delete reviews[k];
+    if (note) fpm.log.info("отзыв к заказу #" + p.order + ": " + note);
+    next();
+  };
+  var fail = function (err) {
+    if (closed) return;
+    closed = true;
+    var now = Date.now();
+    p.since = Math.min(p.since || now, now);
+    // Отказ 403 работающему аккаунту выглядит так же, как недействительный ключ: ждём, только если аккаунт не в сети.
+    var state = accState[p.acc];
+    var offline = /не подключ[её]н/.test(String(err)) || (/golden_key/.test(String(err)) && !!state && state !== "online");
+    if (offline && now - p.since < REVIEW_MAX_AGE) {
+      // нода ещё запускается, аккаунт выключен или ключ недействителен: попытку не тратим
+      if (!p.off) fpm.log.info("отзыв к заказу #" + p.order + " подождёт подключения аккаунта");
+      p.off = true;
+      p.at = now + (onlineAt[p.acc] >= started ? 1000 : REVIEW_OFFLINE);
+      next();
+      return;
+    }
+    if (/слишком частые запросы/.test(String(err)) && now - p.since < REVIEW_MAX_AGE) { // до сайта запрос не дошёл
+      p.at = now + REVIEW_LIMITED;
+      next();
+      return;
+    }
+    var pause = REVIEW_RETRY[p.tries];
+    p.tries++;
+    if (pause === undefined) {
+      giveUpReview(k, String(err));
+    } else {
+      p.at = Date.now() + pause;
+      fpm.log.warn("пока не удалось ответить на отзыв к заказу #" + p.order + ": " + String(err) + "; повтор через " + Math.round(pause / 1000) + " с");
+    }
+    next();
+  };
+  var next = function () {
+    saveReviews();
+    if (reviewBusy === started) reviewBusy = 0;
+    pumpReviews();
+  };
+  var ask = function (call, then) { // запрос может и сразу бросить исключение: одновременных запросов слишком много
+    try {
+      call().then(function (r) { if (!closed) then(r); }).then(null, fail);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  if (!bool("enabled") || !accountAllowed(p.acc)) return finish("автоответчик выключен, ответа не будет");
+
+  // Покупатель из уведомления должен быть собеседником в этом чате. Иначе покупатель — мы сами.
+  ask(function () { return fpm.chats.list(p.acc); }, function (list) {
+    var ch = null;
+    (list || []).forEach(function (c) { if (c && c.id === p.chat) ch = c; });
+    if (!ch || !ch.name) return fail("чат " + p.chat + " не найден в списке чатов");
+    if (norm(ch.name) !== norm(p.buyer)) return finish("его оставил не собеседник из чата " + p.chat + ", не отвечаем");
+    ask(function () { return fpm.orders.review(p.acc, p.order); }, function (r) {
+      if (!r || !r.exists) return fail("на странице заказа отзыва нет");
+      if (r.hasReply) return finish("уже есть ответ продавца, не заменяем");
+      var stars = Number(r.stars);
+      var tpl = stars >= 1 && stars <= 5 ? str("review_" + stars) : "";
+      if (!tpl) return finish(r.stars + "★, для этой оценки ответ не задан");
+      var text = cutChars(fill(tpl, { buyer: p.buyer, order: p.order, stars: String(stars), lot: String(r.lot || "") }), 999);
+      ask(function () { return fpm.orders.replyReview(p.acc, p.order, text); }, function () {
+        finish("ответ опубликован");
+        bump("review");
+        addHistory({ at: Date.now(), acc: p.acc, chat: p.chat, buyer: p.buyer, what: "review" });
+        fpm.ui.refresh("main");
+      });
+    });
+  });
 }
 
 // ---------- обработка событий ----------
@@ -617,6 +760,7 @@ function onMessage(ev) {
 
   var key = acc + ":" + d.chatId;
   var now = Date.now();
+  pumpReviews();
 
   if (d.isMine) {
     if (d.author && names[acc] !== d.author) { // своё имя на FunPay: нужно, чтобы не благодарить самих себя
@@ -729,6 +873,12 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
   var st = chatState(key);
   var orderKey = "order:" + sys.kind + ":" + sys.order;
   if (st.r[orderKey]) return;
+  if (sys.kind === "review") { // ответ уходит под отзыв, а не в чат: лимит автоответов чата на него не действует
+    st.r[orderKey] = st.a = now;
+    saveNow();
+    addReview(acc, chatId, sys);
+    return;
+  }
   var slot = takeSlot(key, false); // сразу, пока место не занял ответ на следующее сообщение
   if (!slot) {
     fpm.log.warn("достигнут лимит автоответов в чате " + chatId + ", на уведомление о заказе #" + sys.order + " ответ не отправлен");
@@ -737,10 +887,9 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
   st.r[orderKey] = now; // ставим сразу: повторное уведомление, пришедшее во время проверки, не ответит дважды
   st.a = now;
   saveNow();
-  var job = null;
+  var job;
   var release = function () {
     freeSlot(key, slot);
-    if (!job) return;
     job.cancelled = true;
     pump(key);
   };
@@ -763,11 +912,8 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
       failed(e);
     }
   };
-  var meta = { kinds: [sys.kind], buyer: sys.buyer, slot: slot, onFail: forget };
-  if (sys.kind !== "review") { // место в очереди занимаем до проверки: ответ на следующий вопрос не должен её обогнать
-    meta.wait = true;
-    job = send(acc, chatId, key, fill(tpl, sys), meta);
-  }
+  // место в очереди занимаем до проверки: ответ на следующий вопрос не должен её обогнать
+  job = send(acc, chatId, key, fill(tpl, sys), { kinds: [sys.kind], buyer: sys.buyer, slot: slot, onFail: forget, wait: true });
   // Покупатель из уведомления должен быть собеседником в этом чате. Иначе покупатель — мы сами
   // (заказ сделан с этого аккаунта), и благодарить некого.
   ask(function () { return fpm.chats.list(acc); }, "проверить чат " + chatId + " для заказа", function (list) {
@@ -782,33 +928,8 @@ function handleSystem(acc, chatId, key, sys, now, confirmed) {
       release();
       return;
     }
-    if (job) {
-      job.wait = false;
-      pump(key);
-      return;
-    }
-    // Отзыв: смотрим оценку на странице заказа, берём шаблон этой оценки и не трогаем уже написанный вами ответ.
-    meta.reviewOrder = sys.order;
-    ask(function () { return fpm.orders.review(acc, sys.order); }, "прочитать отзыв к заказу", function (r) {
-      if (!r || !r.exists) {
-        fpm.log.warn("отзыв к заказу #" + sys.order + " не найден на странице заказа, ответ не опубликован");
-        unmark();
-        return;
-      }
-      if (r.hasReply) {
-        fpm.log.info("у отзыва к заказу #" + sys.order + " уже есть ответ продавца, не заменяем");
-        release();
-        return;
-      }
-      var stars = Number(r.stars);
-      var rtpl = stars >= 1 && stars <= 5 ? str("review_" + stars) : "";
-      if (!rtpl) {
-        fpm.log.info("отзыв к заказу #" + sys.order + ": " + r.stars + "★, для этой оценки ответ не задан");
-        release();
-        return;
-      }
-      send(acc, chatId, key, fill(rtpl, { buyer: sys.buyer, order: sys.order, stars: String(stars), lot: String(r.lot || "") }), meta);
-    });
+    job.wait = false;
+    pump(key);
   });
 }
 
@@ -825,6 +946,17 @@ fpm.on("account_status", function (ev) {
   if (d.username && names[ev.accountId] !== d.username) {
     names[ev.accountId] = d.username;
     fpm.storage.set(STORE_NAMES, names);
+  }
+  if (d.state) accState[ev.accountId] = d.state;
+  if (d.state === "online") {
+    onlineAt[ev.accountId] = Date.now();
+    Object.keys(reviews).forEach(function (k) {
+      var p = reviews[k];
+      if (p.acc !== ev.accountId || !p.off) return;
+      p.off = false;
+      p.at = Math.min(p.at, Date.now());
+    });
+    pumpReviews();
   }
   if (d.state === "online" && bool("enabled") && accountAllowed(ev.accountId)) seedAccount(ev.accountId);
 });
@@ -915,6 +1047,8 @@ fpm.ui.onAction(function (a) {
     fpm.ui.notify("Статистика автоответчика сброшена");
   }
 });
+
+pumpReviews(); // отзывы, на которые не успели ответить до перезапуска
 
 // При запуске отмечаем старые чаты подключённых аккаунтов (у неподключённых — при выходе в онлайн).
 try {

@@ -37,6 +37,11 @@ type fakeHost struct {
 	sendWait  func(n int) time.Duration
 	chatsWait time.Duration
 	tries     int // вызовов SendMessage, включая неудачные
+	// сбои сайта при ответе на отзыв: получают номер вызова с нуля, ошибка заменяет обычный результат
+	onReview func(n int) error
+	onReply  func(n int) error
+	reads    int // вызовов OrderReview
+	replies  int // вызовов ReplyReview
 }
 
 func (h *fakeHost) Accounts() []accounts.Public {
@@ -66,12 +71,24 @@ func (h *fakeHost) SendMessage(ctx context.Context, accountID string, chatID int
 func (h *fakeHost) ReplyReview(ctx context.Context, accountID, orderID, text string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.replies++
+	if h.onReply != nil {
+		if err := h.onReply(h.replies - 1); err != nil {
+			return err
+		}
+	}
 	h.reviews = append(h.reviews, accountID+"|"+orderID+"|"+text)
 	return nil
 }
 func (h *fakeHost) OrderReview(ctx context.Context, accountID, orderID string) (any, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads++
+	if h.onReview != nil {
+		if err := h.onReview(h.reads - 1); err != nil {
+			return nil, err
+		}
+	}
 	if r, ok := h.orderRev[orderID]; ok {
 		return r, nil
 	}

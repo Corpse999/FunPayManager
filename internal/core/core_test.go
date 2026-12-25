@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,8 @@ type fakeSite struct {
 	mu        sync.Mutex
 	home      string // имя фикстуры главной или "" -> HTTP 500
 	runner    string
+	balance   string       // если задан, заменяет баланс на главной
+	guests    atomic.Int32 // сколько следующих главных отдать страницей гостя
 	homeHits  atomic.Int32
 	total     atomic.Int32
 	lastCooks []string
@@ -85,7 +88,7 @@ func newSite(t *testing.T) *fakeSite {
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.total.Add(1)
 		f.mu.Lock()
-		home, runner := f.home, f.runner
+		home, runner, balance := f.home, f.runner, f.balance
 		f.lastCooks = append(f.lastCooks, r.Header.Get("Cookie"))
 		f.mu.Unlock()
 		switch r.URL.Path {
@@ -96,7 +99,15 @@ func newSite(t *testing.T) *fakeSite {
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(fixture(t, home))
+			if f.guests.Load() > 0 {
+				f.guests.Add(-1)
+				home = "init_guest.html"
+			}
+			page := fixture(t, home)
+			if balance != "" {
+				page = bytes.Replace(page, []byte("1 234 ₽"), []byte(balance), 1)
+			}
+			_, _ = w.Write(page)
 		case "/runner/":
 			_, _ = w.Write(fixture(t, runner))
 		case "/chat/history":
@@ -124,7 +135,18 @@ func (f *fakeSite) set(home, runner string) {
 	}
 }
 
+func (f *fakeSite) setBalance(s string) {
+	f.mu.Lock()
+	f.balance = s
+	f.mu.Unlock()
+}
+
 func newCore(t *testing.T, site *fakeSite, seed *fstest.MapFS) (*Core, *recorder) {
+	t.Helper()
+	return newCoreWith(t, site, seed, func(*Config) {})
+}
+
+func newCoreWith(t *testing.T, site *fakeSite, seed *fstest.MapFS, tune func(*Config)) (*Core, *recorder) {
 	t.Helper()
 	rec := &recorder{}
 	cfg := Config{
@@ -137,6 +159,7 @@ func newCore(t *testing.T, site *fakeSite, seed *fstest.MapFS) (*Core, *recorder
 	if seed != nil {
 		cfg.SeedPlugins = seed
 	}
+	tune(&cfg)
 	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)

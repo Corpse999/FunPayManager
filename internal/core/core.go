@@ -43,7 +43,9 @@ type Config struct {
 	BaseURL      string        // пусто — https://funpay.com (в тестах — httptest)
 	PollInterval time.Duration // по умолчанию 5 с
 	BackoffBase  time.Duration // по умолчанию 5 с
-	BackoffMax   time.Duration // по умолчанию 2 мин
+	// ProfileRefresh — как часто перечитывать профиль (баланс, счётчики); по умолчанию 1 мин.
+	ProfileRefresh time.Duration
+	BackoffMax     time.Duration // по умолчанию 1 мин
 }
 
 // DefaultDir возвращает os.UserConfigDir()/FunpayManager.
@@ -104,7 +106,10 @@ func New(cfg Config) (*Core, error) {
 		cfg.BackoffBase = 5 * time.Second
 	}
 	if cfg.BackoffMax <= 0 {
-		cfg.BackoffMax = 2 * time.Minute
+		cfg.BackoffMax = time.Minute
+	}
+	if cfg.ProfileRefresh <= 0 {
+		cfg.ProfileRefresh = time.Minute
 	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err

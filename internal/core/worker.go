@@ -13,7 +13,12 @@ import (
 	"funpay-manager/internal/plugins"
 )
 
-const profileRefresh = 10 * time.Minute
+// maxDenied — сколько обновлений профиля подряд сайт должен показать страницу гостя, чтобы признать ключ
+// недействительным: пока опрос работает, это может быть и разовый сбой сайта, а опрос после этого останавливается.
+const maxDenied = 3
+
+// profileTimeout — предел обновления профиля: пока оно идёт, опрос стоит.
+const profileTimeout = 15 * time.Second
 
 type worker struct {
 	c    *Core
@@ -27,7 +32,8 @@ type worker struct {
 	status AccountStatus
 
 	lastClientLog string
-	orderChecks   int // сверок превью с историей за текущий опрос (только горутина run)
+	orderChecks   int  // сверок превью с историей за текущий опрос (только горутина run)
+	ordersMoved   bool // счётчики заказов изменились: баланс, скорее всего, тоже (только горутина run)
 }
 
 // maxOrderChecks — предел таких сверок за опрос: их вызывает текст покупателя, а запросы идут последовательно.
@@ -196,12 +202,19 @@ func (w *worker) run(ctx context.Context) {
 	var lastInit time.Time
 	failures := 0
 	hadError := false
+	denied := 0
+	unauthorized := func() {
+		w.setStatus(func(st *AccountStatus) {
+			st.State, st.Error = StateUnauthorized, "Ключ недействителен: обновите golden_key"
+		})
+		c.logf(w.s, w.acc.ID, "error", "account", "ключ golden_key недействителен, опрос остановлен")
+	}
 	for {
 		var evs []funpay.Event
 		var prof *funpay.Profile
 		var err error
 		switch {
-		case needInit || time.Since(lastInit) > profileRefresh:
+		case needInit:
 			cctx, cancel := context.WithTimeout(ctx, opTimeout)
 			prof, err = cl.Init(cctx)
 			cancel()
@@ -215,10 +228,7 @@ func (w *worker) run(ctx context.Context) {
 		}
 		if err != nil {
 			if errors.Is(err, funpay.ErrUnauthorized) {
-				w.setStatus(func(st *AccountStatus) {
-					st.State, st.Error = StateUnauthorized, "Ключ недействителен: обновите golden_key"
-				})
-				c.logf(w.s, w.acc.ID, "error", "account", "ключ golden_key недействителен, опрос остановлен")
+				unauthorized()
 				return
 			}
 			failures++
@@ -256,10 +266,39 @@ func (w *worker) run(ctx context.Context) {
 		for _, ev := range evs {
 			w.handleEvent(ctx, cl, ev)
 		}
+		if w.ordersMoved || time.Since(lastInit) >= c.cfg.ProfileRefresh {
+			w.ordersMoved, lastInit = false, time.Now()
+			err := w.refreshProfile(ctx, cl)
+			if ctx.Err() != nil {
+				return
+			}
+			if !errors.Is(err, funpay.ErrUnauthorized) {
+				denied = 0
+			} else if denied++; denied >= maxDenied {
+				unauthorized()
+				return
+			}
+		}
 		if !sleepCtx(ctx, jitter(c.cfg.PollInterval)) {
 			return
 		}
 	}
+}
+
+// refreshProfile перечитывает имя и баланс. Счётчики заказов точнее знает опрос. Ошибка не меняет состояние
+// аккаунта: связь с сайтом проверяет опрос.
+func (w *worker) refreshProfile(ctx context.Context, cl *funpay.Client) error {
+	cctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	defer cancel()
+	prof, err := cl.Init(cctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.clientLog("не удалось обновить баланс: %s", w.c.humanError(err, w.secrets()...))
+		}
+		return err
+	}
+	w.setStatus(func(st *AccountStatus) { st.Username, st.Balance = prof.Username, prof.Balance })
+	return nil
 }
 
 func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.Event) {
@@ -298,6 +337,9 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 		if ev.Counters != nil {
 			d.ActiveSales, d.ActivePurchases = ev.Counters.ActiveSales, ev.Counters.ActivePurchases
 			data["activeSales"], data["activePurchases"] = d.ActiveSales, d.ActivePurchases
+			if st := w.getStatus(); st.ActiveSales != d.ActiveSales || st.ActivePurchases != d.ActivePurchases {
+				w.ordersMoved = true
+			}
 			w.setStatus(func(st *AccountStatus) { st.ActiveSales, st.ActivePurchases = d.ActiveSales, d.ActivePurchases })
 		}
 		c.emit("fp:event", d)
