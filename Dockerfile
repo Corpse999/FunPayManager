@@ -19,7 +19,8 @@ FROM alpine:3.23.3
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="FunPay Manager Node" \
       org.opencontainers.image.description="Headless-нода FunPay Manager: аккаунты, плагины, API для панели по mTLS" \
-      org.opencontainers.image.version="${VERSION}"
+      org.opencontainers.image.version="${VERSION}" \
+      com.funpay-manager.node-update="1"
 # Непривилегированный пользователь; /data принадлежит ему (именованный том наследует владельца).
 RUN addgroup -S -g 10001 fpm \
  && adduser -S -u 10001 -G fpm -h /data -H -s /sbin/nologin fpm \

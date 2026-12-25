@@ -1,6 +1,9 @@
 package nodeapi
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 // Протокол панель ↔ нода. Транспорт — HTTPS с mTLS (см. secret.go).
 //
@@ -97,7 +100,44 @@ const (
 
 	MLogsRecent = "logs.recent" // LogsParams → []core.LogDTO
 	MLogsClear  = "logs.clear"  // — → null
+
+	MNodeUpdate       = "node.update"        // UpdateParams → null; обновляет помощник на сервере, нода только передаёт запрос
+	MNodeUpdateStatus = "node.update_status" // — → UpdateStatus
 )
+
+// UnknownMethodText — начало ошибки, которой нода отвечает на незнакомый метод: так панель узнаёт старую ноду.
+const UnknownMethodText = "неизвестный метод"
+
+// Состояния обновления ноды.
+const (
+	UpdateIdle    = "idle"    // обновлений ещё не было
+	UpdateWaiting = "waiting" // запрос передан, помощник его ещё не взял
+	UpdateRunning = "running"
+	UpdateDone    = "done"
+	UpdateFailed  = "failed"
+)
+
+type UpdateParams struct {
+	Version string `json:"version"`
+}
+
+// UpdateStatus — можно ли обновить ноду из панели и чем закончилось последнее обновление.
+type UpdateStatus struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason"` // почему нельзя (если !Supported)
+	Current   string `json:"current"`
+	State     string `json:"state"`
+	Step      string `json:"step"` // pull, backup, start, rollback
+	Version   string `json:"version"`
+	From      string `json:"from"`
+	Error     string `json:"error"`
+	UpdatedAt int64  `json:"updated_at"` // unix ms
+}
+
+var versionRe = regexp.MustCompile(`^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+
+// ValidVersion — номер версии ноды без "v". Тот же шаблон — в помощнике (internal/panel/node-update.sh).
+func ValidVersion(s string) bool { return len(s) <= 64 && versionRe.MatchString(s) }
 
 type IDParams struct {
 	ID string `json:"id"`

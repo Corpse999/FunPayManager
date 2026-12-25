@@ -12,6 +12,8 @@ INSTALL_DIR='/opt/funpay-node'
 PROJECT='funpay-node'
 VOLUME="${PROJECT}_fpm-data"
 SERVICE='fpm-node'
+UPDATE_DIR="$INSTALL_DIR/update"
+UPDATE_UNIT='funpay-node-update'
 
 c_red=$'\e[31m'; c_grn=$'\e[32m'; c_ylw=$'\e[33m'; c_off=$'\e[0m'
 [ -t 1 ] || { c_red=''; c_grn=''; c_ylw=''; c_off=''; }
@@ -44,10 +46,21 @@ ask() { # ask "вопрос" → ответ в $REPLY
 
 TTY_SAVED=''
 TMP_FILES=()
+UPDATE_PAUSED=0 # приём запросов на обновление остановлен на время установки
+LOCK_WAIT=${LOCK_WAIT:-1200}
+NODE_STOPPED=0 # работавшая нода остановлена и ещё не запущена
 restore_tty() { if [ -n "$TTY_SAVED" ]; then stty "$TTY_SAVED" </dev/tty 2>/dev/null || true; TTY_SAVED=''; fi; }
 cleanup() {
+	local note=''
 	restore_tty
+	if [ "$NODE_STOPPED" = 1 ]; then
+		NODE_STOPPED=0
+		note="Установка не завершена. Нода запущена снова."
+		dc up -d >/dev/null 2>&1 || note="Установка не завершена, нода остановлена. Запустите её: cd $INSTALL_DIR && docker compose up -d"
+	fi
+	if [ "$UPDATE_PAUSED" = 1 ]; then UPDATE_PAUSED=0; systemctl start "$UPDATE_UNIT.path" >/dev/null 2>&1 || true; fi
 	if [ "${#TMP_FILES[@]}" -gt 0 ]; then rm -f -- "${TMP_FILES[@]}" 2>/dev/null || true; fi
+	if [ -n "$note" ]; then warn "$note" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 trap 'cleanup; printf "\n"; exit 130' INT TERM
@@ -93,6 +106,34 @@ prepare_image() {
 		die "образ $NODE_IMAGE не найден. Панель собрана из исходников, поэтому образ нужно собрать на сервере: docker build -t $NODE_IMAGE . (см. docs/deployment.md)."
 	fi
 	ok "Образ: $NODE_IMAGE"
+}
+
+# Обновление из панели и установка не должны менять ноду одновременно: блокировка держится до конца установки.
+check_update_idle() {
+	local state="$UPDATE_DIR/state" busy="сейчас идёт обновление ноды из панели. Дождитесь его окончания и запустите команду заново."
+	[ -d "$state" ] && command -v flock >/dev/null 2>&1 || return 0
+	# Сначала перестаём принимать новые запросы: иначе их поток мог бы не пускать установщик сколько угодно.
+	if systemctl stop "$UPDATE_UNIT.path" >/dev/null 2>&1; then UPDATE_PAUSED=1; fi
+	exec 8>>"$state/lock"
+	if ! flock -w 1 8; then
+		say "Идёт обновление ноды из панели, жду его окончания…"
+		flock -w "$LOCK_WAIT" 8 || die "$busy"
+	fi
+	if [ -e "$state/journal" ] && [ -f "$UPDATE_DIR/helper.sh" ]; then
+		say "Прошлое обновление из панели прервалось, завершаю его…"
+		flock -u 8
+		local i
+		for i in 1 2 3 4 5 6; do # помощник сдаётся после нескольких неудачных запусков прежней версии
+			[ -e "$state/journal" ] || break
+			bash "$UPDATE_DIR/helper.sh" || true
+		done
+		flock -w 5 8 || die "$busy"
+		[ ! -e "$state/journal" ] || die "не удалось завершить прошлое обновление. Проверьте Docker и запустите команду заново."
+	fi
+	if [ -e "$state/restore-failed" ]; then
+		warn "Прошлое обновление не смогло вернуть данные ноды из копии: $INSTALL_DIR/backups/$(head -c 200 "$state/restore-failed")"
+		die "восстановите копию (раздел «Восстановление из копии» в docs/deployment.md), затем удалите файл $state/restore-failed."
+	fi
 }
 
 CFG_PORT=''
@@ -152,11 +193,26 @@ remove_old_data() {
 	fi
 	docker volume rm "$VOLUME" >/dev/null || die "не удалось удалить том $VOLUME."
 	ok "Старые данные удалены."
+	if [ -d "$INSTALL_DIR/backups" ]; then warn "Копии данных, сделанные при обновлениях, остались в $INSTALL_DIR/backups: удалите их, если они не нужны."; fi
+}
+
+# Нода, развёрнутая вручную, хранит данные в томе с другим именем: новая установка их не увидит.
+check_other_node() {
+	local vols
+	vols=$(docker volume ls -q 2>/dev/null | grep -E '_fpm(-node)?-data$' || true)
+	if [ -z "$vols" ] && ! docker container inspect funpay-manager-node >/dev/null 2>&1; then return 0; fi
+	warn "На сервере есть другая нода FunPay Manager, развёрнутая вручную${vols:+ (данные в томе ${vols//$'\n'/, })}."
+	warn "Её аккаунты и плагины в новую ноду не перейдут. Старые данные установщик не удаляет."
+	ask "Чтобы продолжить и получить пустую ноду, введите слово «продолжить»:"
+	[ "$REPLY" = "продолжить" ] || die "установка отменена, данные не тронуты. Как обновить ноду, развёрнутую вручную: раздел «Обновление» в docs/deployment.md."
 }
 
 # Данные ноды зашифрованы её ключом: с другим ключом том не откроется.
 check_previous() {
-	volume_exists || return 0
+	if ! volume_exists; then
+		check_other_node
+		return 0
+	fi
 	local old_key=''
 	if [ -f "$INSTALL_DIR/.env" ]; then
 		old_key=$(grep -m1 '^SECRET_KEY=' "$INSTALL_DIR/.env" 2>/dev/null || true)
@@ -204,9 +260,109 @@ write_files() {
 	ok "Файлы записаны в $INSTALL_DIR"
 }
 
+helper_text() {
+	cat <<'FPM_HELPER_EOF'
+__NODE_HELPER__
+FPM_HELPER_EOF
+}
+
+put_file() { # put_file <путь> <права>: содержимое из stdin, замена целиком
+	local tmp
+	tmp=$(mktemp "$1.XXXXXX") || return 1
+	TMP_FILES+=("$tmp")
+	cat >"$tmp" && chmod "$2" "$tmp" && mv -fT -- "$tmp" "$1"
+}
+
+remove_helper() {
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl disable --now "$UPDATE_UNIT.path" "$UPDATE_UNIT.service" >/dev/null 2>&1 || true
+	fi
+	rm -f -- "/etc/systemd/system/$UPDATE_UNIT.path" "/etc/systemd/system/$UPDATE_UNIT.service" "$UPDATE_DIR/helper.sh"
+	if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+}
+
+write_units() {
+	# PathExistsGlob, а не PathExists: тот идёт по ссылке, и нода узнавала бы, какие пути есть на сервере.
+	put_file "/etc/systemd/system/$UPDATE_UNIT.path" 644 <<-EOF || return 1
+		[Unit]
+		Description=FunPay Manager: запрос на обновление ноды
+
+		[Path]
+		PathExistsGlob=$UPDATE_DIR/in/request
+
+		[Install]
+		WantedBy=multi-user.target
+	EOF
+	# Служба запускается и при загрузке: доводит до конца обновление, прерванное выключением сервера.
+	put_file "/etc/systemd/system/$UPDATE_UNIT.service" 644 <<-EOF || return 1
+		[Unit]
+		Description=FunPay Manager: обновление ноды
+		Wants=network-online.target
+		After=network-online.target docker.service
+		StartLimitIntervalSec=0
+
+		[Service]
+		Type=simple
+		Environment=HOME=/root
+		ExecStart=/bin/bash $UPDATE_DIR/helper.sh
+		Restart=on-failure
+		RestartSec=30
+
+		[Install]
+		WantedBy=multi-user.target
+	EOF
+	systemctl daemon-reload && systemctl reset-failed "$UPDATE_UNIT.path" "$UPDATE_UNIT.service" >/dev/null 2>&1 || true
+	systemctl enable "$UPDATE_UNIT.service" >/dev/null 2>&1 && systemctl enable --now "$UPDATE_UNIT.path" >/dev/null 2>&1
+}
+
+# Прежняя нода могла оставить запрос на свою версию или ссылки. Убирать их можно, только когда она остановлена.
+clear_requests() {
+	local ids stop_error="не удалось остановить прежнюю ноду. Проверьте Docker и запустите команду заново."
+	ids=$(dc ps -aq 2>/dev/null) || die "$stop_error"
+	if [ -n "$ids" ]; then # при первой установке контейнеров ещё нет
+		if [ -n "$(dc ps -q 2>/dev/null)" ]; then NODE_STOPPED=1; fi
+		dc stop >/dev/null 2>&1 || die "$stop_error"
+	fi
+	find "$UPDATE_DIR/state" -mindepth 1 -path "$UPDATE_DIR/state/req.*" -delete || die "не удалось очистить $UPDATE_DIR/state."
+	find "$UPDATE_DIR/in" -mindepth 1 -delete || die "не удалось очистить $UPDATE_DIR/in."
+}
+
+# Помощник для кнопки «Обновить» в панели. Нода видит только каталог запросов (in) и статус (out, только чтение).
+install_helper() {
+	local c missing='' repo
+	mkdir -p "$UPDATE_DIR/in" "$UPDATE_DIR/out" "$UPDATE_DIR/state"
+	chown 10001:10001 "$UPDATE_DIR/in"
+	chmod 700 "$UPDATE_DIR" "$UPDATE_DIR/in" "$UPDATE_DIR/state"
+	chmod 755 "$UPDATE_DIR/out"
+	clear_requests
+	rm -f -- "$UPDATE_DIR/out/helper" "$UPDATE_DIR/out/status.json"
+	if ! [[ "$NODE_IMAGE" =~ ^ghcr\.io/[a-z0-9._-]+/funpay-manager-node:[0-9][0-9A-Za-z.-]*$ ]]; then
+		remove_helper
+		warn "Образ собран из исходников: кнопка «Обновить» в панели для этой ноды работать не будет."
+		return 0
+	fi
+	for c in systemctl flock timeout tar gzip find; do
+		command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+	done
+	if [ -n "$missing" ] || [ ! -d /run/systemd/system ]; then
+		remove_helper
+		warn "На сервере нет systemd или команд:${missing:- —}. Кнопка «Обновить» в панели для этой ноды работать не будет."
+		return 0
+	fi
+	repo=${NODE_IMAGE%:*}
+	if { printf "REPO='%s'\nINSTALL_DIR='%s'\nPROJECT='%s'\n" "$repo" "$INSTALL_DIR" "$PROJECT"; helper_text; } |
+		put_file "$UPDATE_DIR/helper.sh" 700 && write_units && printf '1\n' | put_file "$UPDATE_DIR/out/helper" 644; then
+		ok "Обновление из панели включено."
+	else
+		remove_helper
+		warn "Не удалось включить обновление из панели. Нода будет работать, обновляйте её командой установки."
+	fi
+}
+
 start_node() {
 	cd "$INSTALL_DIR"
 	dc up -d --remove-orphans || die "не удалось запустить контейнер."
+	NODE_STOPPED=0
 	say "Жду, пока нода запустится…"
 	local id status i logs
 	for i in $(seq 1 45); do
@@ -237,10 +393,13 @@ main() {
 	say "Установка ноды FunPay Manager"
 	check_system
 	ensure_docker
+	check_update_idle
 	prepare_image
 	read_config
 	check_previous
 	write_files
+	install_helper
+	UPDATE_PAUSED=0 # помощник уже включён заново или снят
 	start_node
 	say ""
 	ok "Готово. Нода слушает порт $CFG_PORT/tcp."

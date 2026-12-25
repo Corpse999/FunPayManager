@@ -43,8 +43,9 @@ type Server struct {
 }
 
 // New создаёт обработчик. hub должен быть подключён к core.Config.Emit (hub.Emit).
-func New(c *core.Core, hub *Hub, nodeID string) *Server {
-	return &Server{hub: hub, nodeID: nodeID, started: time.Now(), methods: methods(c),
+// updateDir — каталог обмена с помощником обновления (см. update.go).
+func New(c *core.Core, hub *Hub, nodeID, updateDir string) *Server {
+	return &Server{hub: hub, nodeID: nodeID, started: time.Now(), methods: methods(c, &updates{dir: updateDir}),
 		sem: make(chan struct{}, maxConcurrent), images: make(chan struct{}, maxImages), imageWait: imageWait}
 }
 

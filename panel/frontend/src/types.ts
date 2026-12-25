@@ -41,6 +41,28 @@ export interface ServerSecret {
   install_config: string
 }
 
+/** Обновление ноды: можно ли запустить его из панели и чем закончилось последнее. */
+export interface NodeUpdateStatus {
+  supported: boolean
+  reason: string
+  current: string
+  state: 'idle' | 'waiting' | 'running' | 'done' | 'failed'
+  step: string
+  version: string
+  from: string
+  error: string
+  updated_at: number
+}
+
+export interface NodeVersion {
+  version: string
+  prerelease: boolean
+  publishedAt: string
+  /** К версии ноды; пусто — версия ноды неизвестна (сборка из исходников). */
+  relation: 'newer' | 'current' | 'older' | ''
+  abovePanel: boolean
+}
+
 export interface MigrateResult {
   moved: number
   errors: string[]

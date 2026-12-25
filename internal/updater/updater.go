@@ -86,6 +86,9 @@ type Updater struct {
 	lastTag string // тег последнего успешно проверенного релиза
 	// installed — версия, установленная в этом процессе (exe уже заменён, нужен перезапуск).
 	installed string
+
+	nodeRels   []nodeRelease // последний полученный список версий ноды
+	nodeRelsAt time.Time
 }
 
 // rename — os.Rename; подменяется в тестах, чтобы проверить откат.
@@ -235,6 +238,9 @@ func (u *Updater) get(ctx context.Context, url string, accept string, api bool) 
 	}
 	resp, err := u.client.Do(req)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("GitHub не ответил вовремя. Попробуйте позже")
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

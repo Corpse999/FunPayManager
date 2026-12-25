@@ -5,6 +5,7 @@ import {panel} from '../models';
 import {updater} from '../models';
 import {plugins} from '../models';
 import {accounts} from '../models';
+import {nodeapi} from '../models';
 
 export function AccountStatuses():Promise<Array<core.AccountStatus>>;
 
@@ -78,6 +79,10 @@ export function MarkChatRead(arg1:string,arg2:number):Promise<void>;
 
 export function MigrateAccounts(arg1:string,arg2:Array<string>):Promise<panel.MigrateResult>;
 
+export function NodeUpdateStatus(arg1:string):Promise<nodeapi.UpdateStatus>;
+
+export function NodeVersions(arg1:string):Promise<Array<updater.NodeVersion>>;
+
 export function NotificationsError():Promise<string>;
 
 export function OpenReleasePage():Promise<void>;
@@ -113,6 +118,8 @@ export function TakeNotifyTarget():Promise<panel.NotifyTarget>;
 export function Unlock(arg1:string):Promise<void>;
 
 export function UpdateAccount(arg1:panel.AccountInput):Promise<panel.Account>;
+
+export function UpdateNode(arg1:string,arg2:string):Promise<boolean>;
 
 export function UpdateServer(arg1:string,arg2:string,arg3:string):Promise<panel.ServerInfo>;
 

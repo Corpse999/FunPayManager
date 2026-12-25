@@ -27,6 +27,8 @@ type testNode struct {
 	core   *core.Core
 	hub    *Hub
 	srv    *http.Server
+
+	updateDir string
 }
 
 func newTestNode(t *testing.T) *testNode { return newTestNodeAt(t, "http://127.0.0.1:1") }
@@ -51,7 +53,8 @@ func newTestNodeAt(t *testing.T, siteURL string) *testNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(c, hub, sk.NodeID).HTTPServer("", tlsCfg)
+	updateDir := t.TempDir()
+	srv := New(c, hub, sk.NodeID, updateDir).HTTPServer("", tlsCfg)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +69,7 @@ func newTestNodeAt(t *testing.T, siteURL string) *testNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &testNode{t: t, base: "https://" + ln.Addr().String(), creds: creds, core: c, hub: hub, srv: srv}
+	n := &testNode{t: t, base: "https://" + ln.Addr().String(), creds: creds, core: c, hub: hub, srv: srv, updateDir: updateDir}
 	n.client = clientWith(cc)
 	return n
 }

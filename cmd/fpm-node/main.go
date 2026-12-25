@@ -34,6 +34,7 @@ import (
 
 const (
 	defaultDataDir = "/data"
+	updateDir      = "/update" // каталоги in и out монтирует docker-compose.yml из панели
 	// wrongPasswordText — текст core для vault.ErrWrongPassword (core отдаёт ошибки уже как русский текст).
 	wrongPasswordText = "Неверный мастер-пароль"
 )
@@ -148,7 +149,7 @@ func run() error {
 		c.Shutdown()
 		return fmt.Errorf("не удалось занять порт %d: %w", p, err)
 	}
-	srv := node.New(c, hub, sk.NodeID).HTTPServer(ln.Addr().String(), tlsCfg)
+	srv := node.New(c, hub, sk.NodeID, updateDir).HTTPServer(ln.Addr().String(), tlsCfg)
 	log.Printf("нода %s (версия %s) слушает порт %d, данные: %s", sk.NodeID, nodeapi.Version, p, dir)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

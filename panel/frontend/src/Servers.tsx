@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
+import {NodeUpdateModal} from './NodeUpdate'
 import {Empty, Field, Modal} from './ui'
 import type {AccountPublic, ServerInfo, ServerSecret} from './types'
 
@@ -313,6 +314,8 @@ export function ServersView() {
   const [editing, setEditing] = useState<ServerInfo | 'new' | null>(null)
   const [deleting, setDeleting] = useState<ServerInfo | null>(null)
   const [secret, setSecret] = useState<ServerSecret | null>(null)
+  const [updatingId, setUpdatingId] = useState('')
+  const updating = app.servers.find(s => s.id === updatingId)
   const [busy, setBusy] = useState(false)
 
   async function showKey(s: ServerInfo) {
@@ -372,6 +375,14 @@ export function ServersView() {
                 <td className="num">{s.accounts}</td>
                 <td>{lastSeenText(s.last_seen)}</td>
                 <td className="row-actions">
+                  <button
+                    className="btn sm"
+                    disabled={s.state !== 'online'}
+                    title={s.state === 'online' ? undefined : 'Доступно, когда сервер в сети'}
+                    onClick={() => setUpdatingId(s.id)}
+                  >
+                    Обновить
+                  </button>
                   <button className="btn sm" onClick={() => showKey(s)}>Ключ установки</button>
                   <button className="btn sm" onClick={() => setEditing(s)}>Изменить</button>
                   <button className="btn sm danger" onClick={() => setDeleting(s)}>Удалить</button>
@@ -390,6 +401,16 @@ export function ServersView() {
             setEditing(null)
             await app.reloadServers()
             if (sec) setSecret(sec)
+          }}
+        />
+      )}
+      {updating && (
+        <NodeUpdateModal
+          server={updating}
+          onClose={() => setUpdatingId('')}
+          onShowInstall={() => {
+            setUpdatingId('')
+            showKey(updating)
           }}
         />
       )}

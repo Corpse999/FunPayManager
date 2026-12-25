@@ -305,6 +305,39 @@ export namespace core {
 
 }
 
+export namespace nodeapi {
+	
+	export class UpdateStatus {
+	    supported: boolean;
+	    reason: string;
+	    current: string;
+	    state: string;
+	    step: string;
+	    version: string;
+	    from: string;
+	    error: string;
+	    updated_at: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.reason = source["reason"];
+	        this.current = source["current"];
+	        this.state = source["state"];
+	        this.step = source["step"];
+	        this.version = source["version"];
+	        this.from = source["from"];
+	        this.error = source["error"];
+	        this.updated_at = source["updated_at"];
+	    }
+	}
+
+}
+
 export namespace panel {
 	
 	export class Account {
@@ -755,6 +788,26 @@ export namespace updater {
 	        this.reason = source["reason"];
 	        this.publishedAt = source["publishedAt"];
 	        this.installed = source["installed"];
+	    }
+	}
+	export class NodeVersion {
+	    version: string;
+	    prerelease: boolean;
+	    publishedAt: string;
+	    relation: string;
+	    abovePanel: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NodeVersion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.prerelease = source["prerelease"];
+	        this.publishedAt = source["publishedAt"];
+	        this.relation = source["relation"];
+	        this.abovePanel = source["abovePanel"];
 	    }
 	}
 

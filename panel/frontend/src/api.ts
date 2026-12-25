@@ -1,6 +1,6 @@
 import * as App from '../wailsjs/go/main/App'
 import type {
-  Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NotifyTarget, PanelSettings, PluginInfo,
+  Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NodeUpdateStatus, NodeVersion, NotifyTarget, PanelSettings, PluginInfo,
   RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UpdateInfo, UserStatus,
 } from './types'
 
@@ -39,6 +39,10 @@ export const api = {
   updateServer: (id: string, name: string, address: string) => c<ServerInfo>(App.UpdateServer(id, name, address)),
   deleteServer: (id: string) => App.DeleteServer(id),
   serverSecret: (id: string) => c<ServerSecret>(App.ServerSecret(id)),
+  nodeUpdateStatus: (id: string) => c<NodeUpdateStatus>(App.NodeUpdateStatus(id)),
+  nodeVersions: (id: string) => list<NodeVersion>(App.NodeVersions(id)),
+  /** Спрашивает подтверждение и запускает обновление ноды. false — пользователь отказался. */
+  updateNode: (id: string, version: string) => App.UpdateNode(id, version),
 
   listAccounts: () => list<Account>(App.ListAccounts()),
   addAccount: (a: AccountInput) => c<Account>(App.AddAccount(a as never)),

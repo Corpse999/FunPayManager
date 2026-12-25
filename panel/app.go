@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"funpay-manager/internal/accounts"
 	"funpay-manager/internal/core"
+	"funpay-manager/internal/nodeapi"
 	"funpay-manager/internal/panel"
 	"funpay-manager/internal/plugins"
 	"funpay-manager/internal/updater"
@@ -270,6 +272,70 @@ func (a *App) RecentLogs(limit int) ([]panel.LogEntry, error) {
 // ClearLogs очищает журнал сервера serverID (пустой — всех онлайн-серверов).
 func (a *App) ClearLogs(serverID string) error {
 	return a.panel.ClearLogs(a.bg(), serverID)
+}
+
+// ---- обновление ноды ----
+
+// NodeUpdateStatus — можно ли обновить ноду сервера из панели и как идёт обновление.
+func (a *App) NodeUpdateStatus(serverID string) (nodeapi.UpdateStatus, error) {
+	return a.panel.NodeUpdateStatus(a.bg(), serverID)
+}
+
+// NodeVersions — опубликованные версии, на которые можно перевести ноду сервера.
+func (a *App) NodeVersions(serverID string) ([]updater.NodeVersion, error) {
+	// Версию спрашиваем у самой ноды: известная панели обновляется только после переподключения.
+	st, err := a.panel.NodeUpdateStatus(a.bg(), serverID)
+	if err != nil {
+		return nil, err
+	}
+	return a.upd.NodeVersions(a.bg(), st.Current)
+}
+
+// UpdateNode после подтверждения в системном диалоге просит ноду перейти на версию version.
+// false без ошибки — пользователь отказался. Подтверждение спрашивает Go, а не страница, как и в InstallUpdate.
+func (a *App) UpdateNode(serverID, version string) (bool, error) {
+	if a.ctx == nil {
+		return false, errors.New("Окно приложения ещё не готово")
+	}
+	s, err := a.panel.Server(serverID)
+	if err != nil {
+		return false, err
+	}
+	st, err := a.panel.NodeUpdateStatus(a.ctx, serverID)
+	if err != nil {
+		return false, err
+	}
+	from := ""
+	if nodeapi.ValidVersion(st.Current) { // текст присылает нода, в системном диалоге ему не место
+		from = " с версии " + st.Current
+	}
+	versions, err := a.upd.NodeVersions(a.ctx, st.Current)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(versions, func(v updater.NodeVersion) bool { return v.Version == version })
+	if i < 0 {
+		return false, errors.New("Такой версии нет среди опубликованных")
+	}
+	text := "Перевести ноду «" + s.Name + "»" + from + " на версию " + version + "?\n\n" +
+		"На время обновления нода остановится, автоответы работать не будут. Перед обновлением сервер сделает копию данных, " +
+		"а при неудаче сам вернёт прежнюю версию."
+	if versions[i].Relation == "older" {
+		text += "\n\nЭта версия старше установленной: в ней может не быть последних исправлений безопасности."
+	}
+	if versions[i].AbovePanel {
+		text += "\n\nЭта версия новее панели: панель может не подключиться к ноде, пока вы не обновите и её."
+	}
+	answer, err := wruntime.MessageDialog(a.ctx, wruntime.MessageDialogOptions{
+		Type: wruntime.QuestionDialog, Title: "Обновление ноды", Message: text,
+		DefaultButton: "No"}) // случайный Enter не должен запустить обновление
+	if err != nil {
+		return false, errors.New("Не удалось показать окно подтверждения")
+	}
+	if answer != "Yes" {
+		return false, nil
+	}
+	return true, a.panel.StartNodeUpdate(a.ctx, serverID, version)
 }
 
 // ---- обновления ----

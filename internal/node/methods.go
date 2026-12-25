@@ -15,7 +15,7 @@ import (
 var bg = context.Background()
 
 var (
-	errUnknownMethod = errors.New("неизвестный метод")
+	errUnknownMethod = errors.New(nodeapi.UnknownMethodText)
 	errBadParams     = errors.New("некорректные параметры")
 )
 
@@ -76,7 +76,7 @@ func listOf[P, T any](f func(P) ([]T, error)) handler {
 	return val(func(p P) (any, error) { return arr(f(p)) })
 }
 
-func methods(c *core.Core) map[string]handler {
+func methods(c *core.Core, u *updates) map[string]handler {
 	return map[string]handler{
 		nodeapi.MAccountsList:     get(func() (any, error) { return arr(c.ListAccounts()) }),
 		nodeapi.MAccountsAdd:      val(c.AddAccount),
@@ -149,5 +149,8 @@ func methods(c *core.Core) map[string]handler {
 			return c.RecentLogs(p.Limit)
 		}),
 		nodeapi.MLogsClear: get(func() (any, error) { return nil, c.ClearLogs() }),
+
+		nodeapi.MNodeUpdate:       act(func(p nodeapi.UpdateParams) error { return u.request(p.Version) }),
+		nodeapi.MNodeUpdateStatus: get(func() (any, error) { return u.status(), nil }),
 	}
 }

@@ -145,6 +145,8 @@ const composeTemplate = `services:
       - "${NODE_PORT}:${NODE_PORT}"
     volumes:
       - fpm-data:/data
+      - ./update/in:/update/in:z
+      - ./update/out:/update/out:ro,z
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,noexec,nosuid

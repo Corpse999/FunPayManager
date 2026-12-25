@@ -15,9 +15,16 @@ import (
 //go:embed node-install.sh
 var nodeInstallScript string
 
+// nodeUpdateScript — помощник обновления ноды (node-update.sh): установщик ставит его на сервер.
+//
+//go:embed node-update.sh
+var nodeUpdateScript string
+
 const (
 	placeholderImage   = "NODE_IMAGE='__NODE_IMAGE__'"
 	placeholderCompose = "COMPOSE_B64='__COMPOSE_B64__'"
+	placeholderHelper  = "\n__NODE_HELPER__\n"
+	helperEOF          = "FPM_HELPER_EOF" // конец текста помощника в установщике
 	// installConfigVersion — версия формата «Конфигурации установки» (строка FPM_INSTALL=…).
 	installConfigVersion = "1"
 )
@@ -32,12 +39,15 @@ func installCommand() string {
 		return ""
 	}
 	s := strings.ReplaceAll(nodeInstallScript, "\r\n", "\n")
-	if strings.Count(s, placeholderImage) != 1 || strings.Count(s, placeholderCompose) != 1 {
+	helper := strings.TrimRight(strings.ReplaceAll(nodeUpdateScript, "\r\n", "\n"), "\n")
+	if strings.Count(s, placeholderImage) != 1 || strings.Count(s, placeholderCompose) != 1 ||
+		strings.Count(s, placeholderHelper) != 1 || strings.Contains(helper, helperEOF) {
 		return ""
 	}
 	s = strings.Replace(s, placeholderImage, "NODE_IMAGE='"+NodeImage+"'", 1)
 	s = strings.Replace(s, placeholderCompose,
 		"COMPOSE_B64='"+base64.StdEncoding.EncodeToString([]byte(composeText()))+"'", 1)
+	s = strings.Replace(s, placeholderHelper, "\n"+helper+"\n", 1)
 
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)

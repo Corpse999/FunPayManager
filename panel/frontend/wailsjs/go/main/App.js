@@ -146,6 +146,14 @@ export function MigrateAccounts(arg1, arg2) {
   return window['go']['main']['App']['MigrateAccounts'](arg1, arg2);
 }
 
+export function NodeUpdateStatus(arg1) {
+  return window['go']['main']['App']['NodeUpdateStatus'](arg1);
+}
+
+export function NodeVersions(arg1) {
+  return window['go']['main']['App']['NodeVersions'](arg1);
+}
+
 export function NotificationsError() {
   return window['go']['main']['App']['NotificationsError']();
 }
@@ -216,6 +224,10 @@ export function Unlock(arg1) {
 
 export function UpdateAccount(arg1) {
   return window['go']['main']['App']['UpdateAccount'](arg1);
+}
+
+export function UpdateNode(arg1, arg2) {
+  return window['go']['main']['App']['UpdateNode'](arg1, arg2);
 }
 
 export function UpdateServer(arg1, arg2, arg3) {

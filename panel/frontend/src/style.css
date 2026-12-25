@@ -337,6 +337,14 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .mono-block.short { max-height: 72px; }
 .manual-install { margin-top: 16px; }
 .manual-install > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.version-list { display: flex; flex-direction: column; max-height: 280px; overflow-y: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: 6px; }
+.version-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; }
+.version-row + .version-row { border-top: 1px solid var(--border); }
+.version-row:hover { background: var(--bg3); }
+.version-row.current { cursor: default; background: none; }
+.version-name { font-weight: 600; }
+.version-date { margin-left: auto; white-space: nowrap; }
+.version-note { color: var(--warn); }
 .steps { margin: 10px 0; padding-left: 20px; }
 .steps li { margin: 4px 0; }
 
@@ -386,7 +394,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
   .row-actions, .table th:last-child:empty { box-shadow: -1px 0 0 var(--border), -10px 0 12px -8px rgba(0,0,0,.35); }
 }
 .lot-title { min-width: 220px; }
-.servers-table .server-cell { min-width: 160px; }
+.servers-table .server-cell { min-width: 140px; }
 .log td.log-msg { white-space: pre-wrap; word-break: break-word; min-width: 240px; }
 .log th.log-msg { width: 100%; }
 .log td { height: 44px; }
