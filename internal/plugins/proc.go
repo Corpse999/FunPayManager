@@ -66,13 +66,13 @@ type proc struct {
 	sawOOM       atomic.Bool
 
 	// ограничения частоты (только в родителе)
-	rlMu        sync.Mutex
-	logWin      int64
-	logCnt      int
-	notifyWin   int64
-	notifyCnt   int
-	refreshLast map[string]time.Time
-	refreshWait map[string]bool
+	rlMu sync.Mutex
+	// in - при получении вызова, чтобы лишние не занимали rpcQ; out - при выполнении: накопленное в очереди не должно уйти разом
+	logIn, logOut, notifyIn, notifyOut secWindow
+	refreshLast                        map[string]time.Time
+	refreshWait                        map[string]bool
+	// refreshQueued — вкладки, refresh которых уже ждёт в rpcQ
+	refreshQueued map[string]bool
 }
 
 const (
@@ -83,6 +83,8 @@ const (
 	maxRefusing = 64
 	// maxSmallRequest — предел параметров любого запроса, кроме kv.set (значение до 256 КБ, в JSON длиннее).
 	maxSmallRequest = 64 << 10
+	// maxRefreshRequest — предел параметров ui.refresh: они разбираются ещё до очереди, а id вкладки короткий.
+	maxRefreshRequest = 1 << 10
 	// maxRPCBytes — предел суммарного размера запросов, ожидающих в rpcQ: очередь ограничена и по числу,
 	// и по памяти, иначе плагин без прав исчерпал бы память ноды.
 	maxRPCBytes = 8 << 20
@@ -159,7 +161,7 @@ func startProc(m *Manager, man Manifest, folder string) (*proc, error) {
 		ctx: ctx, cancel: cancel,
 		pending: map[int64]chan msg{}, subs: map[string]bool{},
 		rpcQ: make(chan func(), 256), setWake: make(chan struct{}, 1),
-		refreshLast: map[string]time.Time{}, refreshWait: map[string]bool{},
+		refreshLast: map[string]time.Time{}, refreshWait: map[string]bool{}, refreshQueued: map[string]bool{},
 	}
 	// Сначала Job, затем init: до init ребёнок ничего не делает.
 	if err := lim.assign(p.pid); err != nil {
@@ -655,6 +657,10 @@ func (p *proc) route(m msg) error {
 		return fmt.Errorf("неизвестный метод %q", m.M)
 	}
 	m.E = "" // у запроса текста ошибки нет: не держим его в очереди в обход лимитов размера
+	if m.M == "log" && !p.allow(&p.logIn, maxLogPerSecond) {
+		p.refuse(m.ID, "слишком много записей журнала")
+		return nil
+	}
 	if m.M != "kv.set" && len(m.P) > maxSmallRequest {
 		if m.M == "log" {
 			p.enqueueRPC(0, func() {
@@ -681,6 +687,32 @@ func (p *proc) route(m msg) error {
 			defer p.hostInflight.Add(-1)
 			p.handleHost(m)
 		}()
+		return nil
+	// Лишние notify и refresh, как и записи журнала, отбрасываются до очереди: иначе они вытеснили бы из неё подписки и вкладки.
+	case "ui.notify", "ui.refresh":
+		if perm := methodPerm[m.M]; !p.man.Has(perm) {
+			p.refuse(m.ID, "нет права "+perm)
+			return nil
+		}
+		if m.M == "ui.notify" {
+			if !p.allow(&p.notifyIn, maxNotifyPerSec) {
+				p.refuse(m.ID, "слишком много уведомлений")
+				return nil
+			}
+			break
+		}
+		id := ""
+		if len(m.P) <= maxRefreshRequest {
+			id = jsonStr(m.P, "tabId")
+		}
+		if !p.queueRefresh(id) {
+			p.refuse(m.ID, "обновление вкладки уже ожидает или id некорректен")
+			return nil
+		}
+		if !p.enqueueRPC(int64(len(m.P)), func() { p.unqueueRefresh(id); p.handle(m) }) {
+			p.unqueueRefresh(id)
+			p.refuse(m.ID, "приложение перегружено")
+		}
 		return nil
 	}
 	if !p.enqueueRPC(int64(len(m.P)), func() { p.handle(m) }) {
@@ -931,15 +963,7 @@ func (p *proc) doLog(level, msg string) {
 	default:
 		level = "info"
 	}
-	now := time.Now().Unix()
-	p.rlMu.Lock()
-	if p.logWin != now {
-		p.logWin, p.logCnt = now, 0
-	}
-	p.logCnt++
-	ok := p.logCnt <= maxLogPerSecond
-	p.rlMu.Unlock()
-	if !ok {
+	if !p.allow(&p.logOut, maxLogPerSecond) {
 		return
 	}
 	p.m.logPlugin(p.man.ID, level, msg)
@@ -990,22 +1014,54 @@ func sortTabs(t []TabInfo) {
 }
 
 func (p *proc) doNotify(text string) {
+	if !p.allow(&p.notifyOut, maxNotifyPerSec) {
+		return
+	}
 	text = p.m.redactFor(p.man.ID, text)
 	if utf8.RuneCountInString(text) > 500 {
 		text = string([]rune(text)[:500])
 	}
+	p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "notify", Text: text})
+	p.m.dispatch(Event{Type: "plugin_notify", Data: map[string]string{"pluginId": p.man.ID, "text": text}}, p.man.ID)
+}
+
+// secWindow считает вызовы в пределах календарной секунды.
+type secWindow struct {
+	sec int64
+	n   int
+}
+
+// allow учитывает вызов в w; false — за эту секунду их уже было limit.
+func (p *proc) allow(w *secWindow, limit int) bool {
 	now := time.Now().Unix()
 	p.rlMu.Lock()
-	if p.notifyWin != now {
-		p.notifyWin, p.notifyCnt = now, 0
+	defer p.rlMu.Unlock()
+	if w.sec != now {
+		w.sec, w.n = now, 0
 	}
-	p.notifyCnt++
-	ok := p.notifyCnt <= maxNotifyPerSec
+	w.n++
+	return w.n <= limit
+}
+
+// queueRefresh отмечает, что refresh вкладки ждёт в очереди; false — такой уже ждёт (он выполнится позже этого
+// вызова и покажет то же самое) или id некорректен.
+func (p *proc) queueRefresh(id string) bool {
+	if !uiIDRe.MatchString(id) {
+		return false
+	}
+	p.rlMu.Lock()
+	defer p.rlMu.Unlock()
+	if p.refreshQueued[id] {
+		return false
+	}
+	p.refreshQueued[id] = true
+	return true
+}
+
+func (p *proc) unqueueRefresh(id string) {
+	p.rlMu.Lock()
+	delete(p.refreshQueued, id)
 	p.rlMu.Unlock()
-	if ok {
-		p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "notify", Text: text})
-		p.m.dispatch(Event{Type: "plugin_notify", Data: map[string]string{"pluginId": p.man.ID, "text": text}}, p.man.ID)
-	}
 }
 
 // doRefresh схлопывает refresh: не чаще 2 раз в секунду на вкладку.

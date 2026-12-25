@@ -234,3 +234,153 @@ func TestHugeLoadErrorIsClipped(t *testing.T) {
 		}
 	}
 }
+
+// uiProc — родительская сторона плагина без процесса: rpcQ разбирает сам тест, как если бы родитель был занят.
+type uiProc struct {
+	*proc
+	e *env
+}
+
+func newUIProc(t *testing.T, perms ...string) uiProc {
+	e := newEnv(t, time.Second)
+	p := &proc{m: e.mgr, man: Manifest{ID: "p", Permissions: perms}, rpcQ: make(chan func(), 256),
+		out: make(chan []byte, 16), done: make(chan struct{}), subs: map[string]bool{},
+		refreshLast: map[string]time.Time{}, refreshWait: map[string]bool{}, refreshQueued: map[string]bool{}}
+	t.Cleanup(func() { close(p.done) })
+	return uiProc{p, e}
+}
+
+func (p uiProc) call(id int64, method, params string) {
+	p.e.t.Helper()
+	if err := p.route(msg{ID: id, M: method, P: []byte(params)}); err != nil {
+		p.e.t.Fatal(err)
+	}
+}
+
+// answer ждёт ответ плагину.
+func (p uiProc) answer() string {
+	p.e.t.Helper()
+	select {
+	case b := <-p.out:
+		return string(b)
+	case <-time.After(5 * time.Second):
+		p.e.t.Fatal("ответа нет")
+		return ""
+	}
+}
+
+// work выполняет всё, что накопилось в очереди, и считает события панели.
+func (p uiProc) work() (notify, refresh int) {
+	for len(p.rpcQ) > 0 {
+		(<-p.rpcQ)()
+		for len(p.e.ui) > 0 {
+			if ev := <-p.e.ui; ev.Kind == "notify" {
+				notify++
+			} else {
+				refresh++
+			}
+		}
+	}
+	return
+}
+
+// Лишние notify, refresh и записи журнала не занимают очередь: иначе они вытесняют из неё подписки и вкладки плагина.
+func TestFloodKeepsOtherCalls(t *testing.T) {
+	p := newUIProc(t, PermUI, PermEvents)
+	p.call(0, "ui.registerTab", `{"id":"t","title":"T"}`)
+	for i := 0; i < 1000; i++ {
+		p.call(0, "ui.notify", `{"text":"n"}`)
+		p.call(0, "ui.refresh", `{"tabId":"t"}`)
+		p.call(0, "ui.refresh", `{"tabId":"плохой id"}`)
+	}
+	p.call(0, "log", `{"level":"info","msg":"flood done"}`)
+	for i := 0; i < 1000; i++ {
+		p.call(0, "log", `{"level":"info","msg":"x"}`)
+	}
+	p.call(0, "subscribe", `{"type":"order"}`)
+	n, r := p.work()
+	if !p.subs["order"] || !p.e.hasLog("p", "flood done") {
+		t.Fatalf("вызовы после потока потеряны: подписка %v, записей %d", p.subs["order"], len(p.e.logs("p")))
+	}
+	if n < 1 || n > 2*maxNotifyPerSec || r != 1 {
+		t.Fatalf("notify=%d refresh=%d", n, r)
+	}
+}
+
+// Пока родитель занят, очередь копит вызовы много секунд. Разом они не уходят: предел действует и при выполнении.
+func TestQueuedCallsKeepRateLimit(t *testing.T) {
+	p := newUIProc(t, PermUI)
+	for sec := 0; sec < 4; sec++ {
+		p.logIn, p.notifyIn = secWindow{}, secWindow{} // наступила следующая секунда
+		for i := 0; i < maxLogPerSecond; i++ {
+			p.call(0, "log", `{"level":"info","msg":"x"}`)
+		}
+		for i := 0; i < maxNotifyPerSec; i++ {
+			p.call(0, "ui.notify", `{"text":"n"}`)
+		}
+	}
+	if len(p.rpcQ) != 4*(maxLogPerSecond+maxNotifyPerSec) {
+		t.Fatalf("в очереди %d", len(p.rpcQ))
+	}
+	n, _ := p.work()
+	if logs := len(p.e.logs("p")); n < 1 || n > 2*maxNotifyPerSec || logs < 1 || logs > 2*maxLogPerSecond {
+		t.Fatalf("notify=%d записей=%d", n, logs)
+	}
+}
+
+// Последний refresh не теряется: отметка «уже ждёт» снимается до обработки и после отказа очереди.
+func TestRefreshIsNotLost(t *testing.T) {
+	p := newUIProc(t, PermUI)
+	p.call(0, "ui.registerTab", `{"id":"t","title":"T"}`)
+	p.work()
+	refresh := func() { p.call(0, "ui.refresh", `{"tabId":"t"}`) }
+
+	for len(p.rpcQ) < cap(p.rpcQ) {
+		p.rpcQ <- func() {}
+	}
+	refresh() // места нет
+	if _, r := p.work(); r != 0 {
+		t.Fatalf("refresh при полной очереди: %d", r)
+	}
+	during := -1
+	p.m.onUI = func(UIEvent) { // панель уже перечитывает вкладку, а плагин снова изменил данные
+		refresh()
+		during = len(p.rpcQ)
+	}
+	refresh()
+	if len(p.rpcQ) != 1 {
+		t.Fatalf("refresh после отказа очереди: в очереди %d", len(p.rpcQ))
+	}
+	(<-p.rpcQ)()
+	if during != 1 {
+		t.Fatalf("refresh во время обработки: в очереди %d", during)
+	}
+}
+
+// Параметры refresh разбираются ещё до очереди, поэтому длинные отклоняются без разбора.
+func TestRefreshLongParams(t *testing.T) {
+	p := newUIProc(t, PermUI)
+	p.call(1, "ui.refresh", `{"tabId":"t","x":"`+strings.Repeat("x", maxRefreshRequest)+`"}`)
+	if len(p.rpcQ) != 0 {
+		t.Fatal("длинный refresh попал в очередь")
+	}
+	if s := p.answer(); !strings.Contains(s, "некорректен") {
+		t.Fatalf("ответ %s", s)
+	}
+	p.call(0, "ui.refresh", `{"tabId":"`+strings.Repeat("t", 64)+`"}`)
+	if len(p.rpcQ) != 1 {
+		t.Fatal("refresh с самым длинным id отклонён")
+	}
+}
+
+// Без права ui отказ говорит о праве, а не о частоте.
+func TestUIFloodWithoutPermission(t *testing.T) {
+	p := newUIProc(t)
+	for i := int64(1); i <= 2*maxNotifyPerSec; i++ {
+		p.call(i, "ui.notify", `{"text":"n"}`)
+		p.work()
+		if s := p.answer(); !strings.Contains(s, "нет права ui") {
+			t.Fatalf("ответ %d: %s", i, s)
+		}
+	}
+}
