@@ -1,10 +1,11 @@
-import {FormEvent, useState, type ReactNode} from 'react'
+import {FormEvent, useEffect, useRef, useState, type ReactNode} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
 import {ThemeControl} from './ThemeControl'
 import {Field, SettingRow} from './ui'
 import {setShowUserStatus, useShowUserStatus} from './prefs'
 import {UpdateCard} from './UpdateCard'
+import type {NotifySettings, PanelSettings} from './types'
 
 const MIN_LEN = 8
 
@@ -17,7 +18,7 @@ function SettingsGroup(props: {title: string; children: ReactNode}) {
   )
 }
 
-function ChangePassword(props: {onLocked: (notice: string) => void}) {
+function ChangePassword() {
   const app = useApp()
   const [open, setOpen] = useState(false)
   const [cur, setCur] = useState('')
@@ -48,12 +49,8 @@ function ChangePassword(props: {onLocked: (notice: string) => void}) {
       close()
       app.toast('success', 'Мастер-пароль изменён')
     } catch (err) {
+      // если панель при этом закрылась (срок вышел или 5 ошибок подряд), экран пароля покажет событие session:locked
       setCur('')
-      // после 5 неверных попыток подряд Go блокирует хранилище - уходим на экран входа, текст покажет он
-      if (!(await api.isUnlocked().catch(() => true))) {
-        props.onLocked(errMsg(err))
-        return
-      }
       setError(errMsg(err))
     } finally {
       setBusy(false)
@@ -107,7 +104,94 @@ function ChatPrefs() {
   )
 }
 
-export function SettingsView(props: {onLocked: (notice: string) => void}) {
+// Настройки панели хранит Go. Изменение видно сразу и сохраняется по очереди; при ошибке возвращается сохранённое.
+function usePanelSettings() {
+  const app = useApp()
+  const [value, setValue] = useState<PanelSettings | null>(null)
+  const latest = useRef<PanelSettings | null>(null)
+  const saved = useRef<PanelSettings | null>(null)
+  const queue = useRef(Promise.resolve())
+  const show = (v: PanelSettings | null) => { latest.current = v; setValue(v) }
+
+  useEffect(() => {
+    let alive = true
+    api.getSettings().then(v => {
+      if (!alive) return
+      saved.current = v
+      show(v)
+    }).catch(e => { if (alive) app.toast('error', errMsg(e)) })
+    return () => { alive = false }
+  }, [app.toast])
+
+  function change(f: (v: PanelSettings) => PanelSettings): Promise<void> {
+    if (!latest.current) return Promise.resolve()
+    const next = f(latest.current)
+    show(next)
+    queue.current = queue.current.then(async () => {
+      try {
+        await api.setSettings(next)
+        saved.current = next
+      } catch (e) {
+        app.toast('error', errMsg(e))
+        if (latest.current === next) show(saved.current)
+      }
+    })
+    return queue.current
+  }
+  return {value, change}
+}
+
+type SettingsProps = ReturnType<typeof usePanelSettings>
+
+const NOTIFY_KINDS: {key: Exclude<keyof NotifySettings, 'enabled'>; title: string; hint: string}[] = [
+  {key: 'messages', title: 'Сообщения', hint: 'Новые сообщения покупателей и FunPay'},
+  {key: 'orders', title: 'Заказы', hint: 'Покупатель оплатил заказ'},
+  {key: 'failures', title: 'Сбои', hint: 'Ключ аккаунта недействителен, аккаунт или сервер недоступен дольше 30 секунд'},
+  {key: 'plugins', title: 'Плагины', hint: 'Оповещения, которые присылают плагины'},
+]
+
+function NotifyPrefs({value, change}: SettingsProps) {
+  const [problem, setProblem] = useState('')
+  const enabled = value?.notify.enabled ?? false
+  const check = () => { api.notificationsError().then(setProblem).catch(() => setProblem('')) }
+  useEffect(() => { if (enabled) check(); else setProblem('') }, [enabled])
+
+  const toggle = (key: keyof NotifySettings, on: boolean) => {
+    change(v => ({...v, notify: {...v.notify, [key]: on}})).then(() => { if (key === 'enabled' && on) check() })
+  }
+  return (
+    <>
+      <SettingRow as="label" title="Оповещения Windows"
+        hint={problem ? <span className="danger-text">{problem}</span>
+          : 'Приходят, когда окно панели свёрнуто или неактивно. На экране пароля текст и имена скрыты.'}>
+        <input type="checkbox" role="switch" className="switch" disabled={!value} checked={enabled} onChange={e => toggle('enabled', e.target.checked)} />
+      </SettingRow>
+      {NOTIFY_KINDS.map(k => (
+        <SettingRow key={k.key} as="label" title={k.title} hint={k.hint}>
+          <input type="checkbox" role="switch" className="switch" disabled={!enabled} checked={value?.notify[k.key] ?? false}
+            onChange={e => toggle(k.key, e.target.checked)} />
+        </SettingRow>
+      ))}
+    </>
+  )
+}
+
+const AUTO_LOCK: [number, string][] = [[0, 'Никогда'], [1, '1 минута'], [5, '5 минут'], [15, '15 минут'], [30, '30 минут'], [60, '1 час']]
+
+function AutoLock({value, change}: SettingsProps) {
+  return (
+    <SettingRow as="label" title="Автоблокировка"
+      hint="Экран пароля, если в окне панели не было действий. Связь с серверами и оповещения сохраняются. Кнопка «Заблокировать» отключает панель полностью.">
+      <select aria-label="Автоблокировка" disabled={!value} value={value?.auto_lock_minutes ?? 0}
+        onChange={e => { const minutes = Number(e.target.value); change(v => ({...v, auto_lock_minutes: minutes})) }}>
+        {AUTO_LOCK.map(([m, label]) => <option key={m} value={m}>{label}</option>)}
+      </select>
+    </SettingRow>
+  )
+}
+
+export function SettingsView() {
+  const settings = usePanelSettings()
   return (
     <div className="page narrow">
       <div className="page-head"><h2>Настройки</h2></div>
@@ -115,8 +199,12 @@ export function SettingsView(props: {onLocked: (notice: string) => void}) {
         <ThemeControl />
         <ChatPrefs />
       </SettingsGroup>
+      <SettingsGroup title="Оповещения">
+        <NotifyPrefs {...settings} />
+      </SettingsGroup>
       <SettingsGroup title="Безопасность">
-        <ChangePassword onLocked={props.onLocked} />
+        <AutoLock {...settings} />
+        <ChangePassword />
       </SettingsGroup>
       <SettingsGroup title="О программе">
         <UpdateCard />

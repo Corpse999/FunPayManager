@@ -3,7 +3,7 @@ import {api, errMsg} from './api'
 
 const MIN_LEN = 8
 
-export function LockScreen(props: {exists: boolean; notice?: string; onUnlocked: () => void}) {
+export function LockScreen(props: {exists: boolean; notice?: string; idle?: boolean; onUnlocked: () => void}) {
   const [pwd, setPwd] = useState('')
   const [pwd2, setPwd2] = useState('')
   const [busy, setBusy] = useState(false)
@@ -28,6 +28,7 @@ export function LockScreen(props: {exists: boolean; notice?: string; onUnlocked:
       setPwd2('')
       props.onUnlocked()
     } catch (err) {
+      if (!create) setPwd('')
       setError(errMsg(err))
     } finally {
       setBusy(false)
@@ -41,7 +42,8 @@ export function LockScreen(props: {exists: boolean; notice?: string; onUnlocked:
         <p className="muted">
           {create
             ? 'Придумайте мастер-пароль. Им шифруются ключи доступа к вашим серверам. Восстановить его нельзя.'
-            : 'Введите мастер-пароль, чтобы открыть хранилище.'}
+            : props.idle ? 'Панель заблокирована: не было действий. Введите мастер-пароль, чтобы продолжить.'
+              : 'Введите мастер-пароль, чтобы открыть хранилище.'}
         </p>
         <label className="field">
           <span className="field-label">Мастер-пароль</span>

@@ -78,15 +78,22 @@ type env struct {
 	ev  *collector
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith — newEnv с изменёнными параметрами панели.
+func newEnvWith(t *testing.T, tune func(*Config)) *env {
 	t.Helper()
 	minRefreshGap = 0
 	statusResyncDelay = 50 * time.Millisecond
 	t.Cleanup(func() { minRefreshGap = 3 * time.Second; statusResyncDelay = time.Second })
 	dir := t.TempDir()
 	ev := &collector{}
-	p, err := New(Config{Dir: dir, Emit: ev.emit, ReconnectMin: 20 * time.Millisecond,
-		ReconnectMax: 80 * time.Millisecond, CallTimeout: 5 * time.Second})
+	cfg := Config{Dir: dir, Emit: ev.emit, ReconnectMin: 20 * time.Millisecond,
+		ReconnectMax: 80 * time.Millisecond, CallTimeout: 5 * time.Second}
+	if tune != nil {
+		tune(&cfg)
+	}
+	p, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +121,7 @@ type fakeNode struct {
 	loseOnce string // метод, ответ на который теряется один раз (после выполнения)
 	infoID   string
 	protocol int
+	streams  int // сколько раз панель открывала поток событий
 
 	events chan []byte
 	stop   chan struct{}
@@ -233,6 +241,9 @@ func (n *fakeNode) serveEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 		return
 	}
+	n.mu.Lock()
+	n.streams++
+	n.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	fl := w.(http.Flusher)

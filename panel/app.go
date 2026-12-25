@@ -17,24 +17,31 @@ import (
 	"funpay-manager/internal/panel"
 	"funpay-manager/internal/plugins"
 	"funpay-manager/internal/updater"
+	"funpay-manager/internal/winui"
 )
 
 // App — тонкий слой биндингов Wails: вся логика в internal/panel (ключи нод, проксирование вызовов).
 type App struct {
-	ctx   context.Context
-	panel *panel.Panel
-	upd   *updater.Updater
+	ctx    context.Context
+	panel  *panel.Panel
+	upd    *updater.Updater
+	toasts *toaster
 }
 
 // NewApp создаёт панель в каталоге данных пользователя.
 func NewApp(dir string) (*App, error) {
 	a := &App{upd: updater.New()}
+	a.toasts = newToaster(a.openNotification)
 	p, err := panel.New(panel.Config{
 		Dir: dir,
 		Emit: func(name string, data any) {
 			if a.ctx != nil {
 				wruntime.EventsEmit(a.ctx, name, data)
 			}
+		},
+		Notify: a.toasts.push,
+		WindowActive: func() bool {
+			return a.ctx != nil && winui.IsForeground() && !wruntime.WindowIsMinimised(a.ctx)
 		},
 	})
 	if err != nil {
@@ -44,7 +51,10 @@ func NewApp(dir string) (*App, error) {
 	return a, nil
 }
 
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go a.toasts.run(ctx)
+}
 
 // bg — контекст вызовов: отменяется при закрытии приложения.
 func (a *App) bg() context.Context {
@@ -56,12 +66,25 @@ func (a *App) bg() context.Context {
 
 // onSecondInstance вызывается в уже запущенной копии, когда пользователь запускает вторую:
 // вторая копия завершается, а окно первой разворачивается и выводится на передний план.
-func (a *App) onSecondInstance(options.SecondInstanceData) {
+func (a *App) onSecondInstance(options.SecondInstanceData) { a.raiseWindow() }
+
+// openNotification — щелчок по оповещению: показать окно и то, о чём оно сообщало.
+func (a *App) openNotification(id string) {
+	open := a.panel.OpenNotification(id)
+	a.raiseWindow()
+	if open {
+		wruntime.EventsEmit(a.ctx, "notify:open")
+	}
+}
+
+func (a *App) raiseWindow() {
 	ctx := a.ctx
 	if ctx == nil {
 		return
 	}
-	wruntime.WindowUnminimise(ctx)
+	if wruntime.WindowIsMinimised(ctx) { // у развёрнутого окна этот вызов сбросил бы размер
+		wruntime.WindowUnminimise(ctx)
+	}
 	wruntime.WindowShow(ctx)
 	// Windows не даёт фоновому процессу просто забрать фокус; кратковременный «поверх всех» поднимает окно.
 	wruntime.WindowSetAlwaysOnTop(ctx, true)
@@ -81,6 +104,29 @@ func (a *App) Lock()                             { a.panel.Lock() }
 func (a *App) ChangePassword(oldPassword, newPassword string) error {
 	return a.panel.ChangePassword(oldPassword, newPassword)
 }
+
+// Activity — пользователь что-то сделал в окне. false — панель закрыта экраном пароля.
+func (a *App) Activity() bool { return a.panel.Activity() }
+
+// ---- настройки и оповещения ----
+
+func (a *App) GetSettings() (panel.Settings, error) { return a.panel.GetSettings() }
+func (a *App) SetSettings(in panel.Settings) error  { return a.panel.SetSettings(in) }
+
+// NotificationsError — почему Windows не показывает оповещения; пусто — работают или выключены.
+func (a *App) NotificationsError() string {
+	st, err := a.panel.GetSettings()
+	if err != nil || !st.Notify.Enabled {
+		return ""
+	}
+	if err := a.toasts.check(); err != nil {
+		return "Windows не показывает оповещения: " + err.Error()
+	}
+	return ""
+}
+
+// TakeNotifyTarget — что открыть после щелчка по оповещению; nil — ничего.
+func (a *App) TakeNotifyTarget() (*panel.NotifyTarget, error) { return a.panel.TakeNotifyTarget() }
 
 // ---- серверы ----
 
@@ -201,6 +247,9 @@ func (a *App) DeletePlugin(serverID, id string) error {
 func (a *App) InstallPlugin(serverID string) (*plugins.PluginInfo, error) {
 	if a.ctx == nil {
 		return nil, errors.New("Окно приложения ещё не готово")
+	}
+	if !a.panel.IsUnlocked() {
+		return nil, core.ErrLocked
 	}
 	dir, err := wruntime.OpenDirectoryDialog(a.ctx, wruntime.OpenDialogOptions{Title: "Выберите папку плагина"})
 	if err != nil {

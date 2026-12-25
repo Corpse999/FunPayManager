@@ -6,6 +6,10 @@ export function AccountStatuses() {
   return window['go']['main']['App']['AccountStatuses']();
 }
 
+export function Activity() {
+  return window['go']['main']['App']['Activity']();
+}
+
 export function AddAccount(arg1) {
   return window['go']['main']['App']['AddAccount'](arg1);
 }
@@ -90,6 +94,10 @@ export function GetNewLotForm(arg1, arg2) {
   return window['go']['main']['App']['GetNewLotForm'](arg1, arg2);
 }
 
+export function GetSettings() {
+  return window['go']['main']['App']['GetSettings']();
+}
+
 export function GetUserStatus(arg1, arg2) {
   return window['go']['main']['App']['GetUserStatus'](arg1, arg2);
 }
@@ -136,6 +144,10 @@ export function MarkChatRead(arg1, arg2) {
 
 export function MigrateAccounts(arg1, arg2) {
   return window['go']['main']['App']['MigrateAccounts'](arg1, arg2);
+}
+
+export function NotificationsError() {
+  return window['go']['main']['App']['NotificationsError']();
 }
 
 export function OpenReleasePage() {
@@ -188,6 +200,14 @@ export function ServerSecret(arg1) {
 
 export function SetPluginSettings(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetPluginSettings'](arg1, arg2, arg3);
+}
+
+export function SetSettings(arg1) {
+  return window['go']['main']['App']['SetSettings'](arg1);
+}
+
+export function TakeNotifyTarget() {
+  return window['go']['main']['App']['TakeNotifyTarget']();
 }
 
 export function Unlock(arg1) {

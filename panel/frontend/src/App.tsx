@@ -6,14 +6,15 @@ import {LockScreen} from './Lock'
 import {SettingsView} from './Settings'
 import {WindowBar, WindowControls} from './WindowBar'
 import {AccountsView, STATE_LABEL, StatusDot} from './Accounts'
-import {ChatsView, clearChatUi} from './Chats'
+import {useActivity} from './activity'
+import {ChatsView, clearChatUi, openChat} from './Chats'
 import {LotsView} from './Lots'
 import {PluginsView} from './Plugins'
 import {PluginTabView} from './PluginTab'
 import {LogView} from './Log'
 import {ErrorBoundary} from './ErrorBoundary'
 import {ServersView} from './Servers'
-import type {Account, AccountStatus, Chat, FpEvent, PluginUIEvent, ServerInfo, TabInfo} from './types'
+import type {Account, AccountStatus, Chat, FpEvent, LockEvent, PluginUIEvent, ServerInfo, TabInfo} from './types'
 
 interface ToastItem {
   id: number
@@ -23,19 +24,28 @@ interface ToastItem {
 
 const short = (s: string, n: number) => ([...s].length > n ? [...s].slice(0, n).join('') + '…' : s)
 
-function Main(props: {onLocked: (notice?: string) => void}) {
+// Где пользователь остановился: экран пароля после бездействия возвращает его туда же.
+const resume = {view: 'chats', accountId: ''}
+
+function forgetSession() {
+  resume.view = 'chats'
+  resume.accountId = ''
+  clearChatUi()
+}
+
+function Main(props: {onLocked: () => void; onIdle: () => void}) {
   const [servers, setServers] = useState<ServerInfo[]>([])
   const serversRef = useRef<ServerInfo[]>([])
   serversRef.current = servers
   const [accounts, setAccounts] = useState<Account[]>([])
   const [statuses, setStatuses] = useState<Record<string, AccountStatus>>({})
-  const [accountId, setAccountId] = useState('')
+  const [accountId, setAccountId] = useState(resume.accountId)
   const [chats, setChats] = useState<Chat[]>([])
   const [chatsError, setChatsError] = useState('')
   // false, пока для текущего аккаунта не пришёл ни ответ, ни ошибка: пустой список ещё не значит «чатов нет»
   const [chatsLoaded, setChatsLoaded] = useState(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
-  const [view, setView] = useState('chats')
+  const [view, setView] = useState(resume.view)
   const [navOpen, setNavOpen] = useState(true)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastId = useRef(0)
@@ -45,6 +55,9 @@ function Main(props: {onLocked: (notice?: string) => void}) {
   accountIdRef.current = accountId
   accountsRef.current = accounts
   statusesRef.current = statuses
+  resume.view = view
+  resume.accountId = accountId
+  useActivity(props.onIdle)
 
   const toast = useCallback((kind: ToastKind, text: string) => {
     const id = ++toastId.current
@@ -155,6 +168,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
           if (prev === 'online' && si.state === 'offline') toast('error', `Сервер «${si.name}» недоступен${si.error ? ': ' + si.error : ''}`)
           else if (prev === 'offline' && si.state === 'online') toast('success', `Сервер «${si.name}» снова в сети`)
           if (si.state === 'online' || si.state === 'offline') reloadTabs()
+          if (si.state === 'online') reloadAccounts() // до подключения список мог быть пустым или устаревшим
         }
       }),
       EventsOn('plugin:ui', (ev: PluginUIEvent) => {
@@ -166,7 +180,24 @@ function Main(props: {onLocked: (notice?: string) => void}) {
       }),
     ]
     return () => offs.forEach(f => f())
-  }, [toast, reloadChats, reloadTabs])
+  }, [toast, reloadChats, reloadTabs, reloadAccounts])
+
+  // щелчок по оповещению Windows: цель могла появиться, пока был открыт экран пароля
+  useEffect(() => {
+    const open = () => {
+      api.takeNotifyTarget().then(t => {
+        if (!t) return
+        const known = accountsRef.current
+        if (t.account_id && (known.length === 0 || known.some(a => a.id === t.account_id))) {
+          setAccountId(t.account_id)
+          if (t.chat_id) openChat(t.account_id, t.chat_id)
+        }
+        setView(t.view)
+      }).catch(() => { /* панель успела закрыться: цель останется до ввода пароля */ })
+    }
+    open()
+    return EventsOn('notify:open', open)
+  }, [])
 
   const unread = useMemo(() => chats.filter(c => c.unread).length, [chats])
 
@@ -176,7 +207,6 @@ function Main(props: {onLocked: (notice?: string) => void}) {
 
   async function lock() {
     try {
-      clearChatUi()
       await api.lock()
     } finally {
       props.onLocked()
@@ -240,7 +270,7 @@ function Main(props: {onLocked: (notice?: string) => void}) {
             {view === 'accounts' && <AccountsView />}
             {view === 'plugins' && <PluginsView onChanged={reloadTabs} />}
             {view === 'log' && <LogView />}
-            {view === 'settings' && <SettingsView onLocked={notice => { clearChatUi(); props.onLocked(notice) }} />}
+            {view === 'settings' && <SettingsView />}
             {activeTab && <PluginTabView key={tabKey(activeTab)} serverId={activeTab.server_id} pluginId={activeTab.plugin_id} tabId={activeTab.id} title={activeTab.title} />}
             </ErrorBoundary>
           </main>
@@ -280,6 +310,7 @@ export default function App() {
   const [exists, setExists] = useState(true)
   const [bootError, setBootError] = useState('')
   const [lockNotice, setLockNotice] = useState('')
+  const [idle, setIdle] = useState(false)
 
   const boot = useCallback(async () => {
     try {
@@ -295,14 +326,25 @@ export default function App() {
     boot()
   }, [boot])
 
-  if (!bootError && phase === 'main') return <Main onLocked={notice => { setLockNotice(notice ?? ''); setExists(true); setPhase('lock') }} />
+  // full — сессия завершена: забываем всё, что в ней было открыто
+  const showLock = useCallback((full: boolean, notice = '') => {
+    if (full) forgetSession()
+    setIdle(!full)
+    setLockNotice(notice)
+    setExists(true)
+    setPhase('lock')
+  }, [])
+  const onIdle = useCallback(() => showLock(false), [showLock])
+  useEffect(() => EventsOn('session:locked', (e: LockEvent) => showLock(e.full, e.reason)), [showLock])
+
+  if (!bootError && phase === 'main') return <Main onLocked={() => showLock(true)} onIdle={onIdle} />
   return (
     <div className="app-frame">
       <WindowBar />
       <div className="app-content">
         {bootError ? <div className="lock-wrap"><div className="error-box">{bootError}</div></div>
           : phase === 'boot' ? <div className="lock-wrap"><div className="muted">Загрузка…</div></div>
-          : <LockScreen exists={exists} notice={lockNotice} onUnlocked={() => { setLockNotice(''); setPhase('main') }} />}
+          : <LockScreen exists={exists} notice={lockNotice} idle={idle} onUnlocked={() => { setLockNotice(''); setPhase('main') }} />}
       </div>
     </div>
   )

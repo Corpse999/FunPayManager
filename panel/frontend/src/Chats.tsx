@@ -1,5 +1,6 @@
 import {KeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
+import {createBus} from './bus'
 import {fpBus, useApp} from './ctx'
 import {Confirm, Empty, Modal} from './ui'
 import type {Chat, Message, Template, UserStatus} from './types'
@@ -31,8 +32,23 @@ function unreadChatsLabel(n: number): string {
 }
 
 // Состояние интерфейса чатов вне компонентов: выбранный чат и черновики переживают переключение вкладок
-// и смену статуса аккаунта. Очищается при блокировке.
-const chatUi = {sel: new Map<string, number | null>(), drafts: new Map<string, string>()}
+// и смену статуса аккаунта, а также экран пароля после бездействия. Очищается при полной блокировке.
+// sending — чаты, куда сообщение ещё отправляется: отправка может закончиться уже после закрытия поля ввода.
+const chatUi = {sel: new Map<string, number | null>(), drafts: new Map<string, string>(), sending: new Map<string, symbol>()}
+const sentBus = createBus<string>()
+const openBus = createBus<{accountId: string; chatId: number}>()
+
+const draftOf = (key: string) => chatUi.drafts.get(key) ?? ''
+function saveDraft(key: string, text: string) {
+  if (text === '') chatUi.drafts.delete(key)
+  else chatUi.drafts.set(key, text)
+}
+
+/** Выбирает чат аккаунта; раздел «Чаты» может быть ещё не открыт. */
+export function openChat(accountId: string, chatId: number) {
+  chatUi.sel.set(accountId, chatId)
+  openBus.publish({accountId, chatId})
+}
 
 // Картинки чатов: Go скачивает их через прокси аккаунта и отдаёт data:-URL (CSP не пускает внешние img).
 // Кэш ограничен по числу записей, чтобы опрос и перерисовки не качали одно и то же заново.
@@ -73,6 +89,7 @@ function loadChatImage(acc: string, url: string): Promise<string> {
 export function clearChatUi() {
   chatUi.sel.clear()
   chatUi.drafts.clear()
+  chatUi.sending.clear()
   imgCache.clear()
 }
 
@@ -278,15 +295,18 @@ function TemplatesModal(props: {onClose: () => void}) {
 function Composer(props: {accountId: string; chatId: number; onSent: () => void}) {
   const app = useApp()
   const draftKey = props.accountId + ':' + props.chatId
-  const [text, setTextState] = useState(chatUi.drafts.get(draftKey) ?? '')
-  const setText = (v: string | ((p: string) => string)) =>
-    setTextState(prev => {
-      const next = typeof v === 'function' ? v(prev) : v
-      if (next === '') chatUi.drafts.delete(draftKey)
-      else chatUi.drafts.set(draftKey, next)
-      return next
-    })
-  const [busy, setBusy] = useState(false)
+  const [text, setTextState] = useState(() => draftOf(draftKey)) // черновик и поле всегда совпадают
+  const setText = (v: string) => {
+    saveDraft(draftKey, v)
+    setTextState(v)
+  }
+  const [busy, setBusy] = useState(() => chatUi.sending.has(draftKey))
+  // отправку мог начать прежний экземпляр поля (до экрана пароля или переключения чата)
+  useEffect(() => sentBus.subscribe(key => {
+    if (key !== draftKey) return
+    setBusy(false)
+    setTextState(draftOf(key))
+  }), [draftKey])
   const [tpls, setTpls] = useState<Template[]>([])
   const [menu, setMenu] = useState(false)
   const [manage, setManage] = useState(false)
@@ -357,16 +377,25 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
   const canSend = !busy && text.trim() !== '' && len <= MAX_LEN
 
   async function send() {
-    if (!canSend) return
+    if (!canSend || chatUi.sending.has(draftKey)) return
+    const job = Symbol()
+    chatUi.sending.set(draftKey, job)
     setBusy(true)
+    setText('') // пока сообщение уходит, в поле можно писать следующее
+    let failed = false
     try {
       await api.sendMessage(props.accountId, props.chatId, text)
-      setText('')
       props.onSent()
     } catch (e) {
+      failed = true
       app.toast('error', errMsg(e))
     } finally {
-      setBusy(false)
+      if (chatUi.sending.get(draftKey) === job) { // иначе панель успели заблокировать полностью и черновики забыты
+        chatUi.sending.delete(draftKey)
+        // не ушло: возвращаем текст, а написанное за это время оставляем после него
+        if (failed) saveDraft(draftKey, [text, draftOf(draftKey)].filter(s => s !== '').join('\n'))
+        sentBus.publish(draftKey)
+      }
       ref.current?.focus()
     }
   }
@@ -379,7 +408,7 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
   }
 
   function insert(t: Template) {
-    setText(prev => (prev ? prev + (prev.endsWith('\n') ? '' : '\n') : '') + t.text)
+    setText((text ? text + (text.endsWith('\n') ? '' : '\n') : '') + t.text)
     setMenu(false)
     ref.current?.focus()
   }
@@ -570,6 +599,7 @@ export function ChatsView() {
   }
 
   useEffect(() => setSelIdState(chatUi.sel.get(app.accountId) ?? null), [app.accountId])
+  useEffect(() => openBus.subscribe(e => { if (e.accountId === app.accountId) setSelIdState(e.chatId) }), [app.accountId])
 
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase()

@@ -257,6 +257,21 @@ func (v *Vault) ChangePassword(oldPassword, newPassword string) error {
 	return nil
 }
 
+// CheckPassword сверяет мастер-пароль с ключом открытого хранилища, ничего не меняя.
+func (v *Vault) CheckPassword(password string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.key == nil {
+		return ErrLocked
+	}
+	key := deriveKey(password, v.salt, v.params)
+	defer wipe(key)
+	if !constEq(key, v.key) {
+		return ErrWrongPassword
+	}
+	return nil
+}
+
 func constEq(a, b []byte) bool {
 	if len(a) != len(b) {
 		return false

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,8 @@ const (
 	maxInfoSize     = 64 << 10
 	maxSSELine      = 1 << 20
 	maxAppErrRunes  = 500
+	maxNodeAccounts = 1000 // сколько аккаунтов принимается от одной ноды
+	maxAccountID    = 100  // байт в ID аккаунта (как на ноде)
 )
 
 // connError — ошибка подключения с готовым русским текстом.
@@ -113,6 +116,16 @@ func (p *Panel) newConnector(s *session, r serverRecord) *connector {
 
 func (c *connector) wait() { <-c.done }
 
+// publish — единственный путь событий сервера в окно: на экране пароля они туда не попадают
+// (после ввода пароля интерфейс перечитывает всё заново), а оповещения Windows продолжают приходить.
+func (c *connector) publish(name string, data any) {
+	locked := c.p.checkIdle(c.s)
+	c.s.notify.event(c, data, locked)
+	if !locked {
+		c.p.emit(name, data)
+	}
+}
+
 func (c *connector) info() ServerInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -129,7 +142,7 @@ func (c *connector) rename(name string) {
 	c.name = name
 	info := c.infoLocked()
 	c.mu.Unlock()
-	c.p.emit("server:status", info)
+	c.publish("server:status", info)
 }
 
 func (c *connector) touch() {
@@ -227,13 +240,13 @@ func (c *connector) goOffline(err error) {
 	if prev == StateOffline && prevErr == text {
 		return
 	}
-	c.p.emit("server:status", info)
+	c.publish("server:status", info)
 	if prev != StateOffline {
 		for _, id := range ids {
 			if !c.owns(id) { // аккаунт, заявленный и другим сервером, этот сервер не «гасит»
 				continue
 			}
-			c.p.emit("fp:account_status", core.AccountStatus{AccountID: id, State: StateOfflineAccount,
+			c.publish("fp:account_status", core.AccountStatus{AccountID: id, State: StateOfflineAccount,
 				Error: "Сервер «" + name + "» недоступен"})
 		}
 	}
@@ -300,7 +313,7 @@ func (c *connector) session() (wasOnline bool, err error) {
 	c.state, c.errText, c.version, c.lastSeen = StateOnline, "", truncate(info.Version, 64), nowMs()
 	view := c.infoLocked()
 	c.mu.Unlock()
-	c.p.emit("server:status", view)
+	c.publish("server:status", view)
 
 	idle := time.AfterFunc(c.p.cfg.IdleTimeout, scancel)
 	defer idle.Stop()
@@ -357,6 +370,10 @@ func (c *connector) refreshAccounts(ctx context.Context, emitStatuses bool) erro
 	if err := c.callCtx(ctx, nodeapi.MAccountsList, nil, &list); err != nil {
 		return err
 	}
+	list = slices.DeleteFunc(list, func(a accounts.Public) bool { return len(a.ID) > maxAccountID })
+	if len(list) > maxNodeAccounts {
+		list = list[:maxNodeAccounts]
+	}
 	c.setAccounts(list)
 	if !emitStatuses {
 		return nil
@@ -367,14 +384,22 @@ func (c *connector) refreshAccounts(ctx context.Context, emitStatuses bool) erro
 	}
 	for _, st := range sts {
 		if c.owns(st.AccountID) {
-			c.p.emit("fp:account_status", st)
+			c.publish("fp:account_status", trimStatus(st))
 		}
 	}
 	return nil
 }
 
+// trimStatus ограничивает тексты статуса: их присылает нода, а панель их хранит.
+func trimStatus(st core.AccountStatus) core.AccountStatus {
+	st.State, st.Error = truncate(st.State, 32), truncate(st.Error, maxAppErrRunes)
+	st.Username, st.Balance = truncate(st.Username, 64), truncate(st.Balance, 64)
+	return st
+}
+
 func (c *connector) setAccounts(list []accounts.Public) {
 	c.mu.Lock()
+	old := c.accs
 	c.accs = append([]accounts.Public(nil), list...)
 	c.lastRefresh = time.Now()
 	c.mu.Unlock()
@@ -383,6 +408,7 @@ func (c *connector) setAccounts(list []accounts.Public) {
 		ids = append(ids, a.ID)
 	}
 	c.s.setRoutes(c, ids)
+	c.s.notify.forget(c.s.unclaimed(old))
 	c.persistAccounts(list)
 }
 
@@ -626,19 +652,19 @@ func (c *connector) dispatch(name string, data []byte) {
 		if json.Unmarshal(data, &ev) != nil || !c.accountKnown(ev.AccountID) {
 			return
 		}
-		c.p.emit("fp:event", ev)
+		c.publish("fp:event", ev)
 	case nodeapi.EventAccountStatus:
 		var st core.AccountStatus
 		if json.Unmarshal(data, &st) != nil || !c.accountKnown(st.AccountID) {
 			return
 		}
-		c.p.emit("fp:account_status", st)
+		c.publish("fp:account_status", trimStatus(st))
 	case nodeapi.EventPluginUI:
 		var ev plugins.UIEvent
 		if json.Unmarshal(data, &ev) != nil {
 			return
 		}
-		c.p.emit("plugin:ui", PluginUIEvent{ServerID: c.id, PluginID: truncate(ev.PluginID, 100), Kind: truncate(ev.Kind, 32),
+		c.publish("plugin:ui", PluginUIEvent{ServerID: c.id, PluginID: truncate(ev.PluginID, 100), Kind: truncate(ev.Kind, 32),
 			TabID: truncate(ev.TabID, 100), Text: truncate(ev.Text, 2000)})
 	}
 }

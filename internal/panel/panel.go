@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +29,7 @@ const (
 type Config struct {
 	// Dir — каталог данных (vault.dat, data.db).
 	Dir string
-	// Emit — отправка события на фронтенд ("fp:event", "fp:account_status", "plugin:ui", "server:status").
+	// Emit — отправка события на фронтенд ("fp:event", "fp:account_status", "plugin:ui", "server:status", "session:locked").
 	Emit func(name string, data any)
 
 	// Необязательные настройки (в тестах уменьшаются).
@@ -38,6 +37,16 @@ type Config struct {
 	ReconnectMax time.Duration // по умолчанию 30 с
 	CallTimeout  time.Duration // по умолчанию 75 с
 	IdleTimeout  time.Duration // тишина в потоке событий до разрыва; по умолчанию 3 интервала heartbeat
+	IdleCheck    time.Duration // как часто проверять срок автоблокировки; по умолчанию 1 с
+	OrderWait    time.Duration // сколько рост счётчика продаж ждёт сообщение об оплате; по умолчанию 10 с
+	FailureWait  time.Duration // сбой короче этого срока не показывается; по умолчанию 30 с
+
+	// Notify показывает оповещение Windows; не должна блокировать. nil — оповещений нет.
+	Notify func(Notification)
+	// WindowActive — активно ли окно панели (тогда событие видно и без оповещения).
+	WindowActive func() bool
+
+	clock func() instant // часы (в тестах подменяются)
 }
 
 // Panel — корневой объект приложения-панели.
@@ -55,6 +64,15 @@ type session struct {
 	st    *store.Store    // только шаблоны ответов
 
 	pwFails int // под Panel.opMu
+
+	lkMu       sync.Mutex // автоблокировка и настройки
+	settings   Settings
+	lastActive instant
+	locked     bool // закрыта экраном пароля: связь с серверами остаётся, вызовы отклоняются
+	idleStop   chan struct{}
+	idleDone   chan struct{}
+
+	notify *notifier
 
 	smu     sync.Mutex // записи серверов и коннекторы
 	records []serverRecord
@@ -85,6 +103,18 @@ func New(cfg Config) (*Panel, error) {
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = 3 * nodeapi.HeartbeatSeconds * time.Second
 	}
+	if cfg.IdleCheck <= 0 {
+		cfg.IdleCheck = time.Second
+	}
+	if cfg.OrderWait <= 0 {
+		cfg.OrderWait = 10 * time.Second
+	}
+	if cfg.FailureWait <= 0 {
+		cfg.FailureWait = 30 * time.Second
+	}
+	if cfg.clock == nil {
+		cfg.clock = realClock
+	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -106,9 +136,10 @@ func (p *Panel) current() *session {
 	return p.sess
 }
 
+// need — сессия для вызова из интерфейса. На экране пароля её нет: через need проходит каждый такой вызов.
 func (p *Panel) need() (*session, error) {
 	s := p.current()
-	if s == nil {
+	if s == nil || p.checkIdle(s) {
 		return nil, core.ErrLocked
 	}
 	return s, nil
@@ -117,8 +148,11 @@ func (p *Panel) need() (*session, error) {
 // VaultExists — создано ли хранилище.
 func (p *Panel) VaultExists() bool { return vault.Exists(p.vaultPath()) }
 
-// IsUnlocked — открыта ли сессия.
-func (p *Panel) IsUnlocked() bool { return p.current() != nil }
+// IsUnlocked — открыта ли сессия и не закрыта ли она экраном пароля.
+func (p *Panel) IsUnlocked() bool {
+	s := p.current()
+	return s != nil && !p.checkIdle(s)
+}
 
 // CreateVault создаёт хранилище с мастер-паролем и открывает сессию.
 func (p *Panel) CreateVault(password string) error {
@@ -134,12 +168,15 @@ func (p *Panel) CreateVault(password string) error {
 	return p.start(v)
 }
 
-// Unlock открывает хранилище и подключается к серверам.
+// Unlock открывает хранилище и подключается к серверам, а на экране пароля — возвращает к открытой сессии.
 func (p *Panel) Unlock(password string) error {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
-	if p.current() != nil {
-		return errors.New("Хранилище уже разблокировано")
+	if s := p.current(); s != nil {
+		if !p.checkIdle(s) {
+			return errors.New("Хранилище уже разблокировано")
+		}
+		return p.unlockScreen(s, password)
 	}
 	if !p.VaultExists() {
 		return core.ErrNoVault
@@ -163,7 +200,9 @@ func (p *Panel) start(v *vault.Vault) error {
 		return wrapErr(err)
 	}
 	s := &session{vault: v, accs: accounts.New(v), st: st, records: recs,
-		conns: map[string]*connector{}, routes: map[string]string{}, claims: map[string]map[string]struct{}{}, owner: map[string]*connector{}}
+		conns: map[string]*connector{}, routes: map[string]string{}, claims: map[string]map[string]struct{}{}, owner: map[string]*connector{},
+		settings: loadSettings(v), lastActive: p.cfg.clock(), idleStop: make(chan struct{}), idleDone: make(chan struct{})}
+	s.notify = newNotifier(p, s)
 	s.smu.Lock()
 	for _, r := range recs {
 		s.conns[r.ID] = p.newConnector(s, r)
@@ -172,6 +211,7 @@ func (p *Panel) start(v *vault.Vault) error {
 	p.mu.Lock()
 	p.sess = s
 	p.mu.Unlock()
+	go p.watchIdle(s)
 	return nil
 }
 
@@ -193,6 +233,12 @@ func (p *Panel) teardown() {
 	if s == nil {
 		return
 	}
+	close(s.idleStop)
+	<-s.idleDone
+	s.notify.stop()
+	s.lkMu.Lock()
+	s.locked = true // вызовы, успевшие взять эту сессию, больше ничего не сделают
+	s.lkMu.Unlock()
 	s.smu.Lock()
 	conns := s.conns
 	s.conns = map[string]*connector{}
@@ -220,12 +266,7 @@ func (p *Panel) ChangePassword(oldPassword, newPassword string) error {
 	}
 	err = s.vault.ChangePassword(oldPassword, newPassword)
 	if errors.Is(err, vault.ErrWrongPassword) {
-		s.pwFails++
-		if s.pwFails >= maxPasswordFails {
-			p.teardown()
-			return core.ErrPasswordLockout
-		}
-		return errors.New("Неверный текущий пароль. Осталось попыток: " + strconv.Itoa(maxPasswordFails-s.pwFails))
+		return p.passwordFailed(s, "Неверный текущий пароль")
 	}
 	if err != nil {
 		return wrapErr(err)
@@ -471,6 +512,8 @@ func (p *Panel) DeleteServer(id string) error {
 	}
 	if c != nil {
 		s.dropRoutes(c)
+		s.notify.forget(s.unclaimed(c.cachedAccounts()))
+		s.notify.forgetServer(id)
 	}
 	return nil
 }

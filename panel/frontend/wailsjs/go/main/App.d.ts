@@ -8,6 +8,8 @@ import {accounts} from '../models';
 
 export function AccountStatuses():Promise<Array<core.AccountStatus>>;
 
+export function Activity():Promise<boolean>;
+
 export function AddAccount(arg1:panel.AccountInput):Promise<panel.Account>;
 
 export function AddServer(arg1:string,arg2:string):Promise<panel.ServerSecret>;
@@ -50,6 +52,8 @@ export function GetLots(arg1:string):Promise<Array<core.LotDTO>>;
 
 export function GetNewLotForm(arg1:string,arg2:number):Promise<core.LotFormDTO>;
 
+export function GetSettings():Promise<panel.Settings>;
+
 export function GetUserStatus(arg1:string,arg2:number):Promise<core.UserStatusDTO>;
 
 export function InstallPlugin(arg1:string):Promise<plugins.PluginInfo>;
@@ -73,6 +77,8 @@ export function Lock():Promise<void>;
 export function MarkChatRead(arg1:string,arg2:number):Promise<void>;
 
 export function MigrateAccounts(arg1:string,arg2:Array<string>):Promise<panel.MigrateResult>;
+
+export function NotificationsError():Promise<string>;
 
 export function OpenReleasePage():Promise<void>;
 
@@ -99,6 +105,10 @@ export function SendMessage(arg1:string,arg2:number,arg3:string):Promise<void>;
 export function ServerSecret(arg1:string):Promise<panel.ServerSecret>;
 
 export function SetPluginSettings(arg1:string,arg2:string,arg3:Record<string, any>):Promise<void>;
+
+export function SetSettings(arg1:panel.Settings):Promise<void>;
+
+export function TakeNotifyTarget():Promise<panel.NotifyTarget>;
 
 export function Unlock(arg1:string):Promise<void>;
 

@@ -70,6 +70,19 @@ func (s *session) conflicted(accountID string) bool {
 	return len(s.claims[accountID]) > 1
 }
 
+// unclaimed — ID аккаунтов из списка, которых сейчас не заявляет ни один сервер.
+func (s *session) unclaimed(list []accounts.Public) []string {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	var out []string
+	for _, a := range list {
+		if len(s.claims[a.ID]) == 0 {
+			out = append(out, a.ID)
+		}
+	}
+	return out
+}
+
 // registerOwner делает c текущим коннектором своего сервера (вызывается при создании).
 func (s *session) registerOwner(c *connector) {
 	s.rmu.Lock()

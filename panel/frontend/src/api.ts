@@ -1,6 +1,6 @@
 import * as App from '../wailsjs/go/main/App'
 import type {
-  Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, PluginInfo,
+  Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NotifyTarget, PanelSettings, PluginInfo,
   RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UpdateInfo, UserStatus,
 } from './types'
 
@@ -23,6 +23,16 @@ export const api = {
   unlock: (pwd: string) => App.Unlock(pwd),
   lock: () => App.Lock(),
   changePassword: (oldPwd: string, newPwd: string) => App.ChangePassword(oldPwd, newPwd),
+
+  /** Пользователь что-то сделал в окне; false — панель закрыта экраном пароля. */
+  activity: () => App.Activity(),
+
+  getSettings: () => c<PanelSettings>(App.GetSettings()),
+  setSettings: (s: PanelSettings) => App.SetSettings(s as never),
+  /** Почему Windows не показывает оповещения; пустая строка — всё в порядке. */
+  notificationsError: () => App.NotificationsError(),
+  /** Что открыть после щелчка по оповещению (отдаётся один раз). */
+  takeNotifyTarget: () => c<NotifyTarget | null>(App.TakeNotifyTarget()),
 
   listServers: () => list<ServerInfo>(App.ListServers()),
   addServer: (name: string, address: string) => c<ServerSecret>(App.AddServer(name, address)),

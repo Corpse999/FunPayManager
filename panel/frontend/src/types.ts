@@ -101,6 +101,32 @@ export interface Message {
   system: boolean
 }
 
+export interface NotifySettings {
+  enabled: boolean
+  messages: boolean
+  orders: boolean
+  failures: boolean
+  plugins: boolean
+}
+
+export interface PanelSettings {
+  auto_lock_minutes: number
+  notify: NotifySettings
+}
+
+/** Что открыть после щелчка по оповещению Windows. */
+export interface NotifyTarget {
+  view: string
+  account_id: string
+  chat_id: number
+}
+
+/** Событие "session:locked": full — сессия завершена полностью, иначе связь с серверами остаётся. */
+export interface LockEvent {
+  full: boolean
+  reason?: string
+}
+
 export interface FpEvent {
   account_id: string
   type: 'new_message' | 'chats_changed' | 'orders_counters' | 'new_order'

@@ -182,6 +182,9 @@ func (p *Panel) MigrateAccounts(ctx context.Context, serverID string, ids []stri
 
 // InstallPluginDir читает папку плагина и устанавливает её на сервер.
 func (p *Panel) InstallPluginDir(ctx context.Context, serverID, dir string) (*plugins.PluginInfo, error) {
+	if _, err := p.need(); err != nil {
+		return nil, err
+	}
 	files, err := readPluginDir(dir)
 	if err != nil {
 		return nil, err

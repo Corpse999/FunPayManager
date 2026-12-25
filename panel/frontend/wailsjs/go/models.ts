@@ -415,6 +415,42 @@ export namespace panel {
 	        this.errors = source["errors"];
 	    }
 	}
+	export class NotifySettings {
+	    enabled: boolean;
+	    messages: boolean;
+	    orders: boolean;
+	    failures: boolean;
+	    plugins: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NotifySettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.messages = source["messages"];
+	        this.orders = source["orders"];
+	        this.failures = source["failures"];
+	        this.plugins = source["plugins"];
+	    }
+	}
+	export class NotifyTarget {
+	    view: string;
+	    account_id: string;
+	    chat_id: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NotifyTarget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.view = source["view"];
+	        this.account_id = source["account_id"];
+	        this.chat_id = source["chat_id"];
+	    }
+	}
 	export class ServerInfo {
 	    id: string;
 	    name: string;
@@ -465,6 +501,38 @@ export namespace panel {
 	        this.image_from_registry = source["image_from_registry"];
 	        this.install_command = source["install_command"];
 	        this.install_config = source["install_config"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Settings {
+	    auto_lock_minutes: number;
+	    notify: NotifySettings;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.auto_lock_minutes = source["auto_lock_minutes"];
+	        this.notify = this.convertValues(source["notify"], NotifySettings);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

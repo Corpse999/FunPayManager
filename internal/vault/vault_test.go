@@ -168,3 +168,23 @@ func TestConcurrentPut(t *testing.T) {
 		t.Fatal(err, n)
 	}
 }
+
+func TestCheckPassword(t *testing.T) {
+	v, err := Create(filepath.Join(t.TempDir(), "v.json"), "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CheckPassword("password123"); err != nil {
+		t.Fatalf("верный пароль: %v", err)
+	}
+	if err := v.CheckPassword("password124"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("неверный пароль: %v", err)
+	}
+	if err := v.Put("k", 1); err != nil {
+		t.Fatalf("после проверки хранилище должно остаться открытым: %v", err)
+	}
+	v.Lock()
+	if err := v.CheckPassword("password123"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("закрытое хранилище: %v", err)
+	}
+}
