@@ -42,9 +42,11 @@ type Host interface {
 
 // Event — событие для плагинов. Data должна сериализоваться в JSON.
 type Event struct {
-	Type      string
-	AccountID string
-	Data      any
+	Type        string
+	AccountID   string
+	AccountName string // имя аккаунта в панели
+	Username    string // имя на FunPay; пусто, пока аккаунт не подключился
+	Data        any
 }
 
 // UIEvent — уведомление фронтенду от плагина.
@@ -233,6 +235,9 @@ func secretValues(man Manifest, settings map[string]any) []string {
 		}
 		if s, ok := settings[f.Key].(string); ok && len(s) >= minSecretLen {
 			out = append(out, s)
+			if t := strings.TrimSpace(s); t != s && len(t) >= minSecretLen { // пробелы по краям плагин обычно отрезает
+				out = append(out, t)
+			}
 		}
 	}
 	return out
@@ -786,7 +791,10 @@ func stopAll(ps []*proc) {
 }
 
 // Dispatch асинхронно рассылает событие подписанным включённым плагинам (не блокируется).
-func (m *Manager) Dispatch(ev Event) {
+func (m *Manager) Dispatch(ev Event) { m.dispatch(ev, "") }
+
+// dispatch — Dispatch всем, кроме плагина except.
+func (m *Manager) dispatch(ev Event, except string) {
 	if !EventTypes[ev.Type] {
 		return
 	}
@@ -795,17 +803,19 @@ func (m *Manager) Dispatch(ev Event) {
 		data = []byte("null")
 	}
 	payload, err := json.Marshal(struct {
-		Type      string          `json:"type"`
-		AccountID string          `json:"accountId"`
-		Data      json.RawMessage `json:"data"`
-	}{ev.Type, ev.AccountID, data})
+		Type        string          `json:"type"`
+		AccountID   string          `json:"accountId"`
+		AccountName string          `json:"accountName"`
+		Username    string          `json:"username"`
+		Data        json.RawMessage `json:"data"`
+	}{ev.Type, ev.AccountID, ev.AccountName, ev.Username, data})
 	if err != nil {
 		return
 	}
 	m.mu.Lock()
 	var ps []*proc
 	for _, e := range m.plugins {
-		if e.p != nil {
+		if e.p != nil && e.p.man.ID != except {
 			ps = append(ps, e.p)
 		}
 	}

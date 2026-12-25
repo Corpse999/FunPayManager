@@ -1004,6 +1004,7 @@ func (p *proc) doNotify(text string) {
 	p.rlMu.Unlock()
 	if ok {
 		p.m.emitUI(UIEvent{PluginID: p.man.ID, Kind: "notify", Text: text})
+		p.m.dispatch(Event{Type: "plugin_notify", Data: map[string]string{"pluginId": p.man.ID, "text": text}}, p.man.ID)
 	}
 }
 

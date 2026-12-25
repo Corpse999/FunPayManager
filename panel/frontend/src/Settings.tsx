@@ -143,12 +143,15 @@ function usePanelSettings() {
 
 type SettingsProps = ReturnType<typeof usePanelSettings>
 
-const NOTIFY_KINDS: {key: Exclude<keyof NotifySettings, 'enabled'>; title: string; hint: string}[] = [
+const NOTIFY_KINDS: {key: 'messages' | 'orders' | 'failures' | 'plugins'; title: string; hint: string}[] = [
   {key: 'messages', title: 'Сообщения', hint: 'Новые сообщения покупателей и FunPay'},
   {key: 'orders', title: 'Заказы', hint: 'Покупатель оплатил заказ'},
   {key: 'failures', title: 'Сбои', hint: 'Ключ аккаунта недействителен, аккаунт или сервер недоступен дольше 30 секунд'},
   {key: 'plugins', title: 'Плагины', hint: 'Оповещения, которые присылают плагины'},
 ]
+
+// Звуки самой Windows: какой файл играет, решает её звуковая схема.
+const NOTIFY_SOUNDS: [string, string][] = [['', 'Стандартный'], ['message', 'Сообщение'], ['mail', 'Почта'], ['reminder', 'Напоминание']]
 
 function NotifyPrefs({value, change}: SettingsProps) {
   const [problem, setProblem] = useState('')
@@ -156,8 +159,16 @@ function NotifyPrefs({value, change}: SettingsProps) {
   const check = () => { api.notificationsError().then(setProblem).catch(() => setProblem('')) }
   useEffect(() => { if (enabled) check(); else setProblem('') }, [enabled])
 
-  const toggle = (key: keyof NotifySettings, on: boolean) => {
+  const toggle = (key: Exclude<keyof NotifySettings, 'sound_name'>, on: boolean) => {
     change(v => ({...v, notify: {...v.notify, [key]: on}})).then(() => { if (key === 'enabled' && on) check() })
+  }
+  const app = useApp()
+  const sound = enabled && (value?.notify.sound ?? false)
+  const soundName = value?.notify.sound_name ?? ''
+  const play = (name: string) => { api.playNotifySound(name).catch(e => app.toast('error', errMsg(e))) }
+  const pick = (name: string) => {
+    change(v => ({...v, notify: {...v.notify, sound_name: name}}))
+    play(name)
   }
   return (
     <>
@@ -172,6 +183,16 @@ function NotifyPrefs({value, change}: SettingsProps) {
             onChange={e => toggle(k.key, e.target.checked)} />
         </SettingRow>
       ))}
+      <SettingRow as="label" title="Звук" hint="Играет вместе с оповещением Windows. В режиме «Не беспокоить» звука нет.">
+        <input type="checkbox" role="switch" className="switch" disabled={!enabled} checked={value?.notify.sound ?? false}
+          onChange={e => toggle('sound', e.target.checked)} />
+      </SettingRow>
+      <SettingRow title="Мелодия" hint="Стандартные звуки Windows">
+        <select aria-label="Мелодия оповещений" disabled={!sound} value={soundName} onChange={e => pick(e.target.value)}>
+          {NOTIFY_SOUNDS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <button className="btn" disabled={!sound} onClick={() => play(soundName)}>Прослушать</button>
+      </SettingRow>
     </>
   )
 }

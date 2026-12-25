@@ -131,6 +131,17 @@ type RaiseResult struct {
 	Wait    int    `json:"wait"`
 }
 
+// AutoRaiseDTO — автоподнятие лотов аккаунта. Время — unix ms, 0 — неизвестно.
+type AutoRaiseDTO struct {
+	Supported bool   `json:"supported"` // false: нода старой версии
+	Enabled   bool   `json:"enabled"`
+	Games     int    `json:"games"`      // сколько игр поднимается
+	NextAt    int64  `json:"next_at"`    // ближайшая попытка
+	RaisedAt  int64  `json:"raised_at"`  // последнее поднятие
+	CheckedAt int64  `json:"checked_at"` // когда прочитан список лотов
+	Error     string `json:"error"`
+}
+
 type TemplateDTO struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`

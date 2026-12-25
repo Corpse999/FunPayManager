@@ -202,6 +202,26 @@ func TestCategoryIDMapsToNodeID(t *testing.T) {
 	}
 }
 
+func TestAutoRaiseMethods(t *testing.T) {
+	n := newTestNode(t)
+	var acc accounts.Public
+	n.ok(nodeapi.MAccountsAdd, core.AccountInput{Name: "A", GoldenKey: "0123456789abcdef0123456789abcdef"}, &acc)
+	var d core.AutoRaiseDTO
+	n.ok(nodeapi.MLotsAutoRaise, nodeapi.AccountParams{AccountID: acc.ID}, &d)
+	if !d.Supported || d.Enabled {
+		t.Fatalf("по умолчанию: %+v", d)
+	}
+	n.ok(nodeapi.MLotsSetAutoRaise, nodeapi.AutoRaiseParams{AccountID: acc.ID, Enabled: true}, &d)
+	if !d.Enabled {
+		t.Fatalf("не включилось: %+v", d)
+	}
+	d = core.AutoRaiseDTO{}
+	n.ok(nodeapi.MLotsAutoRaise, nodeapi.AccountParams{AccountID: acc.ID}, &d)
+	if !d.Enabled {
+		t.Fatalf("не сохранилось: %+v", d)
+	}
+}
+
 func TestProtocolErrors(t *testing.T) {
 	n := newTestNode(t)
 	if st, cr := n.call("no.such.method", nil); st != 400 || cr.Error == "" {

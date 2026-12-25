@@ -26,7 +26,7 @@ func (e *env) settings() Settings {
 
 func TestSettingsDefaults(t *testing.T) {
 	e := newEnv(t)
-	want := Settings{AutoLockMinutes: 0, Notify: NotifySettings{Enabled: true, Messages: true, Orders: true, Failures: true}}
+	want := Settings{AutoLockMinutes: 0, Notify: NotifySettings{Enabled: true, Messages: true, Orders: true, Failures: true, Sound: true}}
 	if got := e.settings(); got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -67,6 +67,40 @@ func TestSettingsRejectBadAutoLock(t *testing.T) {
 	}
 	if got := e.settings(); got != good {
 		t.Fatalf("прежние настройки изменились: %+v", got)
+	}
+}
+
+// Настройки прежней версии: звук оповещений был всегда. Незнакомый звук заменяется стандартным, но не принимается.
+func TestSettingsSound(t *testing.T) {
+	e := newEnv(t)
+	stored := map[string]any{"notify": map[string]any{"enabled": true, "messages": false}}
+	if err := e.p.current().vault.Put(vaultSettingsKey, stored); err != nil {
+		t.Fatal(err)
+	}
+	e.reopen()
+	if n := e.settings().Notify; !n.Sound || n.SoundName != "" || n.Messages {
+		t.Fatalf("после обновления: %+v", n)
+	}
+	st := e.settings()
+	st.Notify.Sound, st.Notify.SoundName = false, "mail"
+	if err := e.p.SetSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	e.reopen()
+	if got := e.settings(); got != st {
+		t.Fatalf("%+v", got)
+	}
+	st.Notify.SoundName = `x" loop="true`
+	if err := e.p.SetSettings(st); err == nil {
+		t.Fatal("незнакомый звук принят")
+	}
+	stored["notify"] = map[string]any{"sound_name": st.Notify.SoundName}
+	if err := e.p.current().vault.Put(vaultSettingsKey, stored); err != nil {
+		t.Fatal(err)
+	}
+	e.reopen()
+	if got := e.settings(); got.Notify.SoundName != "" || got.AutoLockMinutes != 0 {
+		t.Fatalf("%+v", got)
 	}
 }
 

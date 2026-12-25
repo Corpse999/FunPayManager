@@ -313,10 +313,32 @@ func TestNotifyTypesAndMasterSwitch(t *testing.T) {
 	}
 	const failure = "Аккаунт acc-a1"
 	check("по умолчанию", defaultSettings().Notify, "Сообщение от Buyer", "Новый заказ", failure)
-	check("всё", NotifySettings{true, true, true, true, true}, "Сообщение от Buyer", "Новый заказ", failure, "Плагин plug")
-	check("общий выключатель", NotifySettings{false, true, true, true, true})
+	check("всё", NotifySettings{Enabled: true, Messages: true, Orders: true, Failures: true, Plugins: true}, "Сообщение от Buyer", "Новый заказ", failure, "Плагин plug")
+	check("общий выключатель", NotifySettings{Messages: true, Orders: true, Failures: true, Plugins: true})
 	check("без сообщений", NotifySettings{Enabled: true, Orders: true}, "Новый заказ")
 	check("без заказов", NotifySettings{Enabled: true, Messages: true}, "Сообщение от Buyer") // оплата не превращается в «сообщение»
+}
+
+func TestNotifySound(t *testing.T) {
+	ne := newNotifyEnv(t)
+	for i, tc := range []struct {
+		on         bool
+		name, want string
+	}{{true, "", "Notification.Default"}, {true, "message", "Notification.IM"}, {true, "mail", "Notification.Mail"},
+		{true, "reminder", "Notification.Reminder"}, {false, "mail", ""}} {
+		ne.setNotify(func(s *NotifySettings) { s.Sound, s.SoundName = tc.on, tc.name })
+		ne.message(core.MessageDTO{ID: int64(i + 1), Author: "Buyer", Text: "Привет"})
+		got := ne.shown()
+		if len(got) != i+1 || got[i].Sound != tc.want {
+			t.Fatalf("%+v: %+v", tc, got)
+		}
+		if s, err := ne.p.NotifySound(tc.name); err != nil || tc.on && s != tc.want {
+			t.Fatalf("%q: %q %v", tc.name, s, err)
+		}
+	}
+	if _, err := ne.p.NotifySound("нет такого"); err == nil {
+		t.Fatal("неизвестный звук")
+	}
 }
 
 func TestNotifyRateLimitPerKind(t *testing.T) {

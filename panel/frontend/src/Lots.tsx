@@ -1,8 +1,8 @@
-import {useCallback, useEffect, useMemo, useState} from 'react'
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
-import {Confirm, Empty, Field, Modal} from './ui'
-import type {Lot, LotForm} from './types'
+import {Confirm, Empty, Field, Modal, SettingRow} from './ui'
+import type {AutoRaise, Lot, LotForm} from './types'
 
 type FieldValue = string | boolean | string[]
 
@@ -151,6 +151,84 @@ function LotEditor(props: {
   )
 }
 
+// «сегодня в 18:40», «завтра в 02:15», «25 декабря в 18:40»
+function fmtWhen(ms: number): string {
+  const d = new Date(ms)
+  const day = (shift: number) => {
+    const x = new Date()
+    x.setDate(x.getDate() + shift)
+    return x.toDateString()
+  }
+  const name = d.toDateString() === day(0) ? 'сегодня' : d.toDateString() === day(1) ? 'завтра' : d.toDateString() === day(-1) ? 'вчера'
+    : d.toLocaleDateString('ru-RU', {day: 'numeric', month: 'long'})
+  return `${name} в ${d.toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'})}`
+}
+
+const RAISE_REFRESH = 10_000
+
+function AutoRaiseRow(props: {accountId: string; online: boolean}) {
+  const app = useApp()
+  const {accountId} = props
+  const [st, setSt] = useState<AutoRaise | null>(null)
+  const [busy, setBusy] = useState(false)
+  const seq = useRef(0) // ответ, запрошенный до переключения, не должен вернуть тумблер назад
+
+  const load = useCallback(() => {
+    const n = seq.current
+    api.autoRaise(accountId).then(v => { if (n === seq.current) setSt(v) }).catch(() => { /* сервер недоступен: об этом уже сказано в списке лотов */ })
+  }, [accountId])
+
+  useEffect(() => {
+    load()
+    return () => { seq.current++ }
+  }, [load, props.online])
+
+  const enabled = st?.enabled ?? false
+  const poll = !busy && (enabled || st === null) // состояние ещё не получено: сервер мог быть недоступен
+  useEffect(() => {
+    if (!poll) return
+    const t = window.setInterval(load, RAISE_REFRESH)
+    return () => window.clearInterval(t)
+  }, [poll, load])
+
+  async function toggle(on: boolean) {
+    const n = ++seq.current
+    setBusy(true)
+    try {
+      const v = await api.setAutoRaise(accountId, on)
+      if (n === seq.current) setSt(v)
+      else { // пока шёл ответ, состояние перечитали: оно могло быть ещё прежним
+        seq.current++
+        load()
+      }
+    } catch (e) {
+      app.toast('error', errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  let hint = 'Поднимает все активные лоты, кроме валюты, как только FunPay разрешит. Работает на сервере, панель можно закрыть.'
+  if (st && !st.supported) hint = 'Эта версия ноды не умеет поднимать лоты сама. Обновите ноду в разделе «Серверы».'
+  else if (st?.enabled) {
+    const last = st.raised_at > 0 ? ` Последнее: ${fmtWhen(st.raised_at)}.` : ''
+    if (!props.online) hint = 'Продолжится, когда аккаунт подключится к FunPay.' + last
+    else if (st.checked_at === 0 && !st.error) hint = 'Читаем список лотов…'
+    else if (st.games === 0 && !st.error) hint = 'Нет активных лотов, которые можно поднять.'
+    else hint = (st.next_at > Date.now() ? `Следующая попытка: ${fmtWhen(st.next_at)}.` : 'Поднимаем лоты…') + last
+  }
+  return (
+    <div className="set-group auto-raise">
+      <SettingRow as="label" title="Автоподнятие" hint={<>
+        {hint}
+        {st?.enabled && st.error && <span className="danger-text raise-error">{st.error}</span>}
+      </>}>
+        <input type="checkbox" role="switch" className="switch" checked={enabled} disabled={busy || !st?.supported} onChange={e => toggle(e.target.checked)} />
+      </SettingRow>
+    </div>
+  )
+}
+
 export function LotsView() {
   const app = useApp()
   const acc = app.accountId
@@ -197,7 +275,8 @@ export function LotsView() {
   async function raise(nodeId: number) {
     try {
       const r = await api.raiseLots(acc, nodeId)
-      app.toast(r.ok ? 'success' : 'info', r.message + (r.wait > 0 ? ` (подождите ${Math.ceil(r.wait / 60)} мин)` : ''))
+      const min = Math.ceil(r.wait / 60)
+      app.toast(r.ok ? 'success' : 'info', r.message + (min > 0 ? (r.ok ? ` (снова через ${min} мин)` : ` (подождите ${min} мин)`) : ''))
     } catch (e) {
       app.toast('error', errMsg(e))
     }
@@ -237,6 +316,7 @@ export function LotsView() {
           <button className="btn primary" type="submit">Создать лот</button>
         </form>
       </div>
+      <AutoRaiseRow key={acc} accountId={acc} online={app.statuses[acc]?.state === 'online'} />
       <div className="filter-bar">
         <input className="search" aria-label="Поиск лотов" placeholder="Поиск по названию, категории или ID" value={q} onChange={e => setQ(e.target.value)} />
         <select aria-label="Фильтр по статусу" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>

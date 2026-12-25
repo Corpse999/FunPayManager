@@ -129,6 +129,9 @@ export interface NotifySettings {
   orders: boolean
   failures: boolean
   plugins: boolean
+  sound: boolean
+  /** '' | 'message' | 'mail' | 'reminder' */
+  sound_name: string
 }
 
 export interface PanelSettings {
@@ -207,6 +210,18 @@ export interface RaiseResult {
   ok: boolean
   message: string
   wait: number
+}
+
+/** Автоподнятие лотов аккаунта. Время — unix ms, 0 — неизвестно. */
+export interface AutoRaise {
+  /** false — нода старой версии */
+  supported: boolean
+  enabled: boolean
+  games: number
+  next_at: number
+  raised_at: number
+  checked_at: number
+  error: string
 }
 
 export interface Template {

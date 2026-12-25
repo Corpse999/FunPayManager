@@ -57,6 +57,30 @@ export namespace core {
 	        this.error = source["error"];
 	    }
 	}
+	export class AutoRaiseDTO {
+	    supported: boolean;
+	    enabled: boolean;
+	    games: number;
+	    next_at: number;
+	    raised_at: number;
+	    checked_at: number;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoRaiseDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.enabled = source["enabled"];
+	        this.games = source["games"];
+	        this.next_at = source["next_at"];
+	        this.raised_at = source["raised_at"];
+	        this.checked_at = source["checked_at"];
+	        this.error = source["error"];
+	    }
+	}
 	export class ChatDTO {
 	    id: number;
 	    name: string;
@@ -454,6 +478,8 @@ export namespace panel {
 	    orders: boolean;
 	    failures: boolean;
 	    plugins: boolean;
+	    sound: boolean;
+	    sound_name: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new NotifySettings(source);
@@ -466,6 +492,8 @@ export namespace panel {
 	        this.orders = source["orders"];
 	        this.failures = source["failures"];
 	        this.plugins = source["plugins"];
+	        this.sound = source["sound"];
+	        this.sound_name = source["sound_name"];
 	    }
 	}
 	export class NotifyTarget {

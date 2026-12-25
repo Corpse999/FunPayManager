@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -51,8 +52,8 @@ func regZero(path, name string) bool {
 	return err == nil && v == 0
 }
 
-// SetToastName задаёт имя, под которым Windows показывает оповещения приложения appID.
-func SetToastName(appID, name string) error {
+// SetToastApp задаёт имя и значок, с которыми Windows показывает оповещения приложения appID. Пустой icon не меняет значок.
+func SetToastApp(appID, name, icon string) error {
 	if appID == "" { // иначе имя записалось бы в общий раздел всех приложений
 		return errors.New("не задано приложение")
 	}
@@ -61,5 +62,30 @@ func SetToastName(appID, name string) error {
 		return err
 	}
 	defer k.Close()
+	if icon != "" {
+		if err := k.SetStringValue("IconUri", icon); err != nil {
+			return err
+		}
+	}
 	return k.SetStringValue("DisplayName", name)
+}
+
+var playSound = windows.NewLazySystemDLL("winmm.dll").NewProc("PlaySoundW")
+
+// PlaySound играет звуковое событие Windows (например, Notification.Default) и не ждёт его окончания.
+func PlaySound(event string) error {
+	const (
+		async     = 0x1
+		noDefault = 0x2 // без замены на системный сигнал: пользователь выбрал другой звук
+		alias     = 0x10000
+		system    = 0x200000 // громкость системных звуков, как у самих оповещений
+	)
+	name, err := windows.UTF16PtrFromString(event)
+	if err != nil {
+		return err
+	}
+	if ok, _, _ := playSound.Call(uintptr(unsafe.Pointer(name)), 0, async|noDefault|alias|system); ok == 0 {
+		return errors.New("Windows не проиграла звук: возможно, он выключен в параметрах звука")
+	}
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -693,43 +694,159 @@ func parseFieldErrors(raw json.RawMessage, into map[string]string) {
 	}
 }
 
-// RaiseLots поднимает лоты подкатегории: POST /lots/raise. Возвращает сообщение сайта.
-// Только вызов метода: никакой автоматики по таймеру нет. Отказ ("подождите N часов") - *RaiseError.
-func (c *Client) RaiseLots(ctx context.Context, gameID, nodeID int64) (string, error) {
-	if gameID <= 0 || nodeID <= 0 {
-		return "", errors.New("funpay: invalid game or node id")
+// maxRaiseWait - предел срока до следующего поднятия, секунд: ответ сайта не должен остановить поднятие навсегда.
+const maxRaiseWait = 24 * 3600
+
+// Raised - лоты подняты. Wait - через сколько секунд можно снова; 0, если сайт не сообщил.
+type Raised struct {
+	Message string
+	Wait    int
+}
+
+// UserID возвращает id владельца ключа на FunPay; 0, если Init ещё не выполнялся.
+func (c *Client) UserID() int64 {
+	id, _ := c.me()
+	return id
+}
+
+// RaiseLots поднимает лоты разделов nodeIDs игры gameID: POST /lots/raise. Перерыв между поднятиями у FunPay общий
+// на всю игру, поэтому её разделы передаются одним запросом. Отказ ("подождите N часов") - *RaiseError.
+func (c *Client) RaiseLots(ctx context.Context, gameID int64, nodeIDs []int64) (Raised, error) {
+	if gameID <= 0 || len(nodeIDs) == 0 || slices.Min(nodeIDs) <= 0 {
+		return Raised{}, errors.New("funpay: invalid game or node id")
 	}
 	if err := c.ensureInit(ctx); err != nil {
-		return "", err
+		return Raised{}, err
 	}
-	var msg string
+	var out Raised
 	err := c.withReauth(ctx, func() error {
-		form := url.Values{
-			"game_id":    {strconv.FormatInt(gameID, 10)},
-			"node_id":    {strconv.FormatInt(nodeID, 10)},
-			"node_ids[]": {strconv.FormatInt(nodeID, 10)},
-		}
-		body, err := c.do(ctx, "/lots/raise", form, true)
+		resp, err := c.postRaise(ctx, gameID, nodeIDs)
 		if err != nil {
 			return err
 		}
-		var resp struct {
-			Error json.RawMessage `json:"error"`
-			Msg   string          `json:"msg"`
-			URL   string          `json:"url"`
-			Wait  flexInt         `json:"wait"`
+		if window := resp.modal(); window != "" {
+			// Сайт просит отметить разделы в окне. Отвечаем, как его кнопка, но только своими разделами.
+			offered := modalNodes(window)
+			nodes := slices.DeleteFunc(slices.Clone(nodeIDs), func(id int64) bool { return !slices.Contains(offered, id) })
+			if len(nodes) == 0 {
+				return &RaiseError{Message: "Сайт не предложил поднять эти разделы"}
+			}
+			if resp, err = c.postRaise(ctx, gameID, nodes); err != nil {
+				return err
+			}
+			if resp.modal() != "" {
+				return &RaiseError{Message: "Сайт повторно просит выбрать разделы"}
+			}
 		}
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return &ParseError{Op: "raise", Reason: "response is not valid JSON"}
+		msg := cleanText(resp.Msg)
+		wait := int(min(max(int64(resp.Wait), 0), maxRaiseWait))
+		switch {
+		case truthy(resp.Error):
+			if wait == 0 {
+				wait = waitFromText(msg)
+			}
+			return &RaiseError{Message: msg, Wait: wait}
+		case resp.URL != "":
+			return &RaiseError{Message: "FunPay просит подтвердить поднятие в браузере", Wait: wait, Confirm: true}
+		case len(resp.Error) == 0 && msg == "":
+			return &ParseError{Op: "raise", Reason: "response has no result"}
 		}
-		msg = cleanText(resp.Msg)
-		if truthy(resp.Error) {
-			return &RaiseError{Message: msg, Wait: int(resp.Wait)}
-		}
-		if resp.URL != "" {
-			return &RaiseError{Message: "site requires an extra confirmation in the browser", Wait: int(resp.Wait)}
-		}
+		out = Raised{Message: msg, Wait: wait}
 		return nil
 	})
-	return msg, err
+	return out, err
+}
+
+type raiseResponse struct {
+	Error json.RawMessage `json:"error"`
+	Msg   string          `json:"msg"`
+	URL   string          `json:"url"`
+	Wait  flexInt         `json:"wait"`
+	Modal json.RawMessage `json:"modal"`
+}
+
+func (r *raiseResponse) modal() string {
+	var window string
+	_ = json.Unmarshal(r.Modal, &window) // не строка - окна нет
+	return window
+}
+
+func (c *Client) postRaise(ctx context.Context, gameID int64, nodeIDs []int64) (*raiseResponse, error) {
+	form := url.Values{"game_id": {strconv.FormatInt(gameID, 10)}, "node_id": {strconv.FormatInt(nodeIDs[0], 10)}}
+	for _, id := range nodeIDs {
+		form.Add("node_ids[]", strconv.FormatInt(id, 10))
+	}
+	body, err := c.do(ctx, "/lots/raise", form, true)
+	if err != nil {
+		return nil, err
+	}
+	var resp raiseResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, &ParseError{Op: "raise", Reason: "response is not valid JSON"}
+	}
+	return &resp, nil
+}
+
+// modalNodes - разделы, которые сайт предлагает отметить в окне поднятия.
+func modalNodes(window string) []int64 {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(window))
+	if err != nil {
+		return nil
+	}
+	var out []int64
+	doc.Find(`input[type="checkbox"]`).Each(func(_ int, in *goquery.Selection) {
+		v, _ := in.Attr("value")
+		if id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	})
+	return out
+}
+
+var waitTokenRe = regexp.MustCompile(`\d+|\p{L}+`)
+
+// waitFromText достаёт срок из отказа вроде «Подождите 3 часа.», в секундах; 0 - срока в тексте нет.
+// Сайт округляет срок вверх, поэтому из одной единицы вычитается часть: лишняя попытка лучше лишнего часа ожидания.
+func waitFromText(s string) int {
+	total, units, num := 0, 0, -1
+	one := 0
+	for _, t := range waitTokenRe.FindAllString(strings.ToLower(s), -1) {
+		if t[0] >= '0' && t[0] <= '9' {
+			n, err := strconv.Atoi(t)
+			if err != nil || n > maxRaiseWait {
+				n = maxRaiseWait
+			}
+			num = n
+			continue
+		}
+		starts := func(prefixes ...string) bool {
+			return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(t, p) })
+		}
+		n := num
+		num = -1
+		switch {
+		case starts("секунд", "second"):
+			total += max(n, 0)
+			one = n
+			if n < 0 {
+				one = 2
+			}
+		case starts("минут", "хвилин", "minute"):
+			total += max(n, 1) * 60
+			one = max(n-1, 1) * 60
+		case t == "час", t == "часа", t == "часов", starts("годин", "hour"):
+			total += max(n, 1) * 3600
+			one = n*3600 - 1800
+			if n < 0 {
+				one = 3600
+			}
+		default:
+			continue
+		}
+		units++
+	}
+	if units == 1 {
+		total = one
+	}
+	return min(max(total, 0), maxRaiseWait)
 }

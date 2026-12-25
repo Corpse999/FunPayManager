@@ -32,8 +32,8 @@ const (
 type Config struct {
 	// Dir — каталог данных (vault.dat, data.db, plugins/).
 	Dir string
-	// SeedPlugins — необязательная файловая система с примерами плагинов (корень = содержимое plugins/);
-	// копируется в Dir/plugins при первом запуске, если там нет ни одного плагина.
+	// SeedPlugins — необязательная файловая система со встроенными плагинами (корень = содержимое plugins/);
+	// каждый копируется в Dir/plugins один раз.
 	SeedPlugins fs.FS
 	// Emit — отправка события на фронтенд ("fp:event", "fp:account_status", "plugin:ui").
 	Emit func(name string, data any)
@@ -46,6 +46,9 @@ type Config struct {
 	// ProfileRefresh — как часто перечитывать профиль (баланс, счётчики); по умолчанию 1 мин.
 	ProfileRefresh time.Duration
 	BackoffMax     time.Duration // по умолчанию 1 мин
+	// RaiseCheck — как часто автоподнятие проверяет сроки; RaisePause — пауза между его запросами. По умолчанию по 5 с.
+	RaiseCheck time.Duration
+	RaisePause time.Duration
 }
 
 // DefaultDir возвращает os.UserConfigDir()/FunpayManager.
@@ -76,6 +79,8 @@ type session struct {
 
 	wmu     sync.Mutex
 	workers map[string]*worker
+
+	raiseMu sync.Mutex // чтение с записью состояния автоподнятия
 
 	pwFails int // неверные попытки смены мастер-пароля подряд; под Core.opMu
 
@@ -110,6 +115,12 @@ func New(cfg Config) (*Core, error) {
 	}
 	if cfg.ProfileRefresh <= 0 {
 		cfg.ProfileRefresh = time.Minute
+	}
+	if cfg.RaiseCheck <= 0 {
+		cfg.RaiseCheck = 5 * time.Second
+	}
+	if cfg.RaisePause <= 0 {
+		cfg.RaisePause = 5 * time.Second
 	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
@@ -188,16 +199,8 @@ func (c *Core) start(v *vault.Vault) error {
 		return c.wrap(err)
 	}
 	if c.cfg.SeedPlugins != nil {
-		// Пример копируется один раз (маркер в БД): удалённый пользователем пример не возвращается.
-		if _, done, _ := st.KVGet("sys:core", "seeded"); !done {
-			names, err := seedPlugins(c.cfg.SeedPlugins, c.PluginsDir())
-			if err != nil {
-				_ = st.AppendLog("", "warn", "core", "не удалось скопировать пример плагина: "+err.Error())
-			}
-			for _, n := range names { // скопированный плагин всегда выключен
-				_ = st.KVDelete("sys:enabled", n)
-			}
-			_ = st.KVSet("sys:core", "seeded", "1")
+		if err := seedPlugins(c.cfg.SeedPlugins, c.cfg.Dir, c.PluginsDir(), st); err != nil {
+			_ = st.AppendLog("", "warn", "core", "не удалось скопировать встроенные плагины: "+err.Error())
 		}
 	}
 	sctx, scancel := context.WithCancel(context.Background())

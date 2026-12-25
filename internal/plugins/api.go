@@ -27,7 +27,8 @@ const (
 )
 
 // EventTypes — допустимые типы событий для fpm.on / Dispatch.
-var EventTypes = map[string]bool{"message": true, "chats_changed": true, "order": true, "orders_counters": true, "account_status": true}
+var EventTypes = map[string]bool{"message": true, "chats_changed": true, "order": true, "orders_counters": true, "account_status": true,
+	"plugin_notify": true}
 
 func (r *runtime) throw(format string, a ...any) {
 	panic(r.jsError(fmt.Sprintf(format, a...)))

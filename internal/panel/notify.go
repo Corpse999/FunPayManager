@@ -38,6 +38,7 @@ type Notification struct {
 	ID    string
 	Title string
 	Body  string
+	Sound string // звуковое событие Windows; пусто — без звука
 }
 
 // NotifyTarget — что открыть по щелчку на оповещении.
@@ -171,8 +172,13 @@ type notifySource struct{ server, key string }
 
 // show отдаёт оповещение в Windows, если этот тип включён и лимит не исчерпан.
 func (n *notifier) show(kind notifyKind, src notifySource, title, body string, target NotifyTarget) {
-	if !kind.enabled(n.s.getSettings().Notify) {
+	st := n.s.getSettings().Notify
+	if !kind.enabled(st) {
 		return
+	}
+	sound := ""
+	if st.Sound {
+		sound = notifySounds[st.SoundName]
 	}
 	if n.p.checkIdle(n.s) {
 		title, body = kind.lockedTitle(), "Введите мастер-пароль, чтобы увидеть подробности"
@@ -190,7 +196,7 @@ func (n *notifier) show(kind notifyKind, src notifySource, title, body string, t
 		n.ids = n.ids[1:]
 	}
 	n.mu.Unlock()
-	n.p.cfg.Notify(Notification{ID: id, Title: cleanNotify(title, maxNotifyTitle), Body: cleanNotify(body, maxNotifyBody)})
+	n.p.cfg.Notify(Notification{ID: id, Title: cleanNotify(title, maxNotifyTitle), Body: cleanNotify(body, maxNotifyBody), Sound: sound})
 }
 
 // accountName — имя аккаунта в панели.

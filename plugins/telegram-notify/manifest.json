@@ -1,0 +1,19 @@
+{
+  "id": "telegram-notify",
+  "name": "Оповещения в Telegram",
+  "version": "1.0.0",
+  "author": "FunPay Manager",
+  "description": "Присылает в Telegram через вашего бота новые сообщения, заказы, сбои аккаунтов и уведомления других плагинов. Работает на сервере, поэтому компьютер может быть выключен. Соединяется только с api.telegram.org, писать покупателям не может.",
+  "main": "main.js",
+  "permissions": ["events", "net", "storage", "ui"],
+  "net_hosts": ["api.telegram.org"],
+  "settings": [
+    {"key": "token", "group": "Бот", "label": "Токен бота от @BotFather (после сохранения привяжите чат на вкладке «Telegram»)", "type": "secret"},
+
+    {"key": "orders", "group": "Что присылать", "label": "Заказы: покупатель оплатил заказ", "type": "bool", "default": true},
+    {"key": "messages", "group": "Что присылать", "label": "Сообщения покупателей и FunPay", "type": "bool", "default": true},
+    {"key": "failures", "group": "Что присылать", "label": "Сбои: ключ аккаунта недействителен или связи с FunPay нет дольше 30 секунд", "type": "bool", "default": true},
+    {"key": "plugins", "group": "Что присылать", "label": "Уведомления других плагинов, например «покупатель зовёт продавца»", "type": "bool", "default": true},
+    {"key": "hide_text", "group": "Что присылать", "label": "Скрывать текст сообщений, уведомлений плагинов и названия лотов", "type": "bool", "default": false}
+  ]
+}

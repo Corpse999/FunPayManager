@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -133,11 +135,18 @@ func (r *runtime) start() error {
 	}
 }
 
+func cryptoRandom() float64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // ошибки не возвращает
+	return float64(binary.LittleEndian.Uint64(b[:])>>11) / (1 << 53)
+}
+
 // setupVM создаёт VM и объект fpm до запуска цикла (JS ещё не исполняется).
 func (r *runtime) setupVM() error {
 	vm := goja.New()
 	r.vm = vm
 	vm.SetMaxCallStackSize(512)
+	vm.SetRandSource(cryptoRandom) // из Math.random плагины делают коды и токены
 	r.errorCtor = vm.Get("Error")
 	jsonObj := vm.Get("JSON").ToObject(vm)
 	var ok bool
@@ -343,14 +352,7 @@ func (r *runtime) setSettings(s map[string]any) {
 }
 
 func (r *runtime) refreshSecrets() {
-	var sec []string
-	for _, f := range r.man.Settings {
-		if f.Type == "secret" {
-			if s, ok := r.settings[f.Key].(string); ok && len(s) >= minSecretLen {
-				sec = append(sec, s)
-			}
-		}
-	}
+	sec := secretValues(r.man, r.settings)
 	r.secMu.Lock()
 	// прежние значения остаются маскируемыми: плагин их уже знает
 	for _, old := range r.secrets {

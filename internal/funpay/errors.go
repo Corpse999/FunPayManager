@@ -82,6 +82,8 @@ func (e *LotSaveError) Error() string {
 type RaiseError struct {
 	Message string
 	Wait    int // секунд до следующей попытки, если сайт сообщил; иначе 0
+	// Confirm: сайт просит подтвердить поднятие в браузере, повтор запроса не поможет.
+	Confirm bool
 }
 
 func (e *RaiseError) Error() string {

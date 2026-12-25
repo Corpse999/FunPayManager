@@ -33,7 +33,7 @@ type App struct {
 // NewApp создаёт панель в каталоге данных пользователя.
 func NewApp(dir string) (*App, error) {
 	a := &App{upd: updater.New()}
-	a.toasts = newToaster(a.openNotification)
+	a.toasts = newToaster(dir, a.openNotification)
 	p, err := panel.New(panel.Config{
 		Dir: dir,
 		Emit: func(name string, data any) {
@@ -127,6 +127,15 @@ func (a *App) NotificationsError() string {
 	return ""
 }
 
+// PlayNotifySound проигрывает звук оповещений name из настроек.
+func (a *App) PlayNotifySound(name string) error {
+	event, err := a.panel.NotifySound(name)
+	if err != nil {
+		return err
+	}
+	return winui.PlaySound(event)
+}
+
 // TakeNotifyTarget — что открыть после щелчка по оповещению; nil — ничего.
 func (a *App) TakeNotifyTarget() (*panel.NotifyTarget, error) { return a.panel.TakeNotifyTarget() }
 
@@ -209,6 +218,13 @@ func (a *App) DeleteLot(accountID string, lotID int64) error {
 }
 func (a *App) RaiseLots(accountID string, nodeID int64) (*core.RaiseResult, error) {
 	return a.panel.RaiseLots(a.bg(), accountID, nodeID)
+}
+
+func (a *App) AutoRaise(accountID string) (core.AutoRaiseDTO, error) {
+	return a.panel.AutoRaise(a.bg(), accountID)
+}
+func (a *App) SetAutoRaise(accountID string, on bool) (core.AutoRaiseDTO, error) {
+	return a.panel.SetAutoRaise(a.bg(), accountID, on)
 }
 
 // ---- плагины (на серверах) ----

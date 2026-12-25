@@ -26,6 +26,10 @@ export function AppVersion() {
   return window['go']['main']['App']['AppVersion']();
 }
 
+export function AutoRaise(arg1) {
+  return window['go']['main']['App']['AutoRaise'](arg1);
+}
+
 export function ChangePassword(arg1, arg2) {
   return window['go']['main']['App']['ChangePassword'](arg1, arg2);
 }
@@ -162,6 +166,10 @@ export function OpenReleasePage() {
   return window['go']['main']['App']['OpenReleasePage']();
 }
 
+export function PlayNotifySound(arg1) {
+  return window['go']['main']['App']['PlayNotifySound'](arg1);
+}
+
 export function PluginSettings(arg1, arg2) {
   return window['go']['main']['App']['PluginSettings'](arg1, arg2);
 }
@@ -204,6 +212,10 @@ export function SendMessage(arg1, arg2, arg3) {
 
 export function ServerSecret(arg1) {
   return window['go']['main']['App']['ServerSecret'](arg1);
+}
+
+export function SetAutoRaise(arg1, arg2) {
+  return window['go']['main']['App']['SetAutoRaise'](arg1, arg2);
 }
 
 export function SetPluginSettings(arg1, arg2, arg3) {

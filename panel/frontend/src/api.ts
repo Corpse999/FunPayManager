@@ -1,6 +1,6 @@
 import * as App from '../wailsjs/go/main/App'
 import type {
-  Account, AccountInput, AccountPublic, AccountStatus, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NodeUpdateStatus, NodeVersion, NotifyTarget, PanelSettings, PluginInfo,
+  Account, AccountInput, AccountPublic, AccountStatus, AutoRaise, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NodeUpdateStatus, NodeVersion, NotifyTarget, PanelSettings, PluginInfo,
   RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UpdateInfo, UserStatus,
 } from './types'
 
@@ -31,6 +31,7 @@ export const api = {
   setSettings: (s: PanelSettings) => App.SetSettings(s as never),
   /** Почему Windows не показывает оповещения; пустая строка — всё в порядке. */
   notificationsError: () => App.NotificationsError(),
+  playNotifySound: (name: string) => App.PlayNotifySound(name),
   /** Что открыть после щелчка по оповещению (отдаётся один раз). */
   takeNotifyTarget: () => c<NotifyTarget | null>(App.TakeNotifyTarget()),
 
@@ -69,6 +70,8 @@ export const api = {
     c<SaveLotResult>(App.SaveLot(acc, lot, node, values, base)),
   deleteLot: (acc: string, lot: number) => App.DeleteLot(acc, lot),
   raiseLots: (acc: string, node: number) => c<RaiseResult>(App.RaiseLots(acc, node)),
+  autoRaise: (acc: string) => c<AutoRaise>(App.AutoRaise(acc)),
+  setAutoRaise: (acc: string, on: boolean) => c<AutoRaise>(App.SetAutoRaise(acc, on)),
 
   listPlugins: (sid: string) => list<PluginInfo>(App.ListPlugins(sid)),
   enablePlugin: (sid: string, id: string) => App.EnablePlugin(sid, id),

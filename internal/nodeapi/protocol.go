@@ -85,6 +85,9 @@ const (
 	MLotsDelete  = "lots.delete"   // LotParams → null
 	MLotsRaise   = "lots.raise"    // CategoryParams → core.RaiseResult
 
+	MLotsAutoRaise    = "lots.auto_raise"     // AccountParams → core.AutoRaiseDTO
+	MLotsSetAutoRaise = "lots.set_auto_raise" // AutoRaiseParams → core.AutoRaiseDTO
+
 	MPluginsList        = "plugins.list"         // — → []plugins.PluginInfo
 	MPluginsEnable      = "plugins.enable"       // IDParams → null
 	MPluginsDisable     = "plugins.disable"      // IDParams → null
@@ -183,6 +186,11 @@ type LotParams struct {
 type CategoryParams struct {
 	AccountID  string `json:"account_id"`
 	CategoryID int64  `json:"category_id"`
+}
+
+type AutoRaiseParams struct {
+	AccountID string `json:"account_id"`
+	Enabled   bool   `json:"enabled"`
 }
 
 type LotSaveParams struct {

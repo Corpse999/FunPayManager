@@ -479,23 +479,106 @@ func TestDeleteLot(t *testing.T) {
 func TestRaiseLots(t *testing.T) {
 	f, c := authedSite(t)
 	f.handle("/lots/raise", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"error":0,"msg":"Предложения подняты"}`))
+		_, _ = w.Write([]byte(`{"error":0,"msg":"Предложения подняты","wait":14400}`))
 	})
-	msg, err := c.RaiseLots(ctxT(t), 754, 3486)
-	if err != nil || msg != "Предложения подняты" {
-		t.Fatalf("%q %v", msg, err)
+	res, err := c.RaiseLots(ctxT(t), 754, []int64{3486, 3500})
+	if err != nil || res.Message != "Предложения подняты" || res.Wait != 14400 {
+		t.Fatalf("%+v %v", res, err)
 	}
 	r := f.requests("/lots/raise")[0]
-	if r.Form.Get("game_id") != "754" || r.Form.Get("node_id") != "3486" || r.Form.Get("node_ids[]") != "3486" {
+	if r.Form.Get("game_id") != "754" || r.Form.Get("node_id") != "3486" || strings.Join(r.Form["node_ids[]"], ",") != "3486,3500" {
 		t.Fatalf("form = %v", r.Form)
 	}
+	if _, err := c.RaiseLots(ctxT(t), 754, nil); err == nil {
+		t.Fatal("поднятие без разделов принято")
+	}
+}
+
+func TestRaiseLotsRefused(t *testing.T) {
+	f, c := authedSite(t)
+	for _, tc := range []struct {
+		name, body string
+		wait       int
+		confirm    bool
+		msg        string
+	}{
+		{"срок числом", `{"error":1,"msg":"Подождите 2 часа","wait":7200}`, 7200, false, "Подождите"},
+		{"срок только в тексте", `{"error":true,"msg":"Подождите 3 часа."}`, 9000, false, "Подождите"},
+		{"отказ без срока", `{"error":true,"msg":"Категория не найдена"}`, 0, false, "Категория"},
+		{"подтверждение в браузере", `{"error":false,"url":"https://funpay.com/security/raise"}`, 0, true, ""},
+	} {
+		f.handle("/lots/raise", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) })
+		_, err := c.RaiseLots(ctxT(t), 754, []int64{3486})
+		var re *RaiseError
+		if !errors.As(err, &re) || re.Wait != tc.wait || re.Confirm != tc.confirm || !strings.Contains(re.Message, tc.msg) {
+			t.Errorf("%s: %+v (%v)", tc.name, re, err)
+		}
+	}
+	// ответ, из которого не понять, поднято ли: за успех не выдаём
+	for _, body := range []string{`{}`, `[]`, `<html>`} {
+		f.handle("/lots/raise", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) })
+		var pe *ParseError
+		if _, err := c.RaiseLots(ctxT(t), 754, []int64{3486}); !errors.As(err, &pe) {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// Вместо ответа сайт может показать окно с выбором разделов: лоты при этом ещё не подняты.
+func TestRaiseLotsModal(t *testing.T) {
+	const modal = `{"modal":"<div class=\"raise-box\" data-game=\"754\" data-node=\"3486\">` +
+		`<input type=\"checkbox\" value=\"3486\" checked><input type=\"checkbox\" value=\"3500\"><input type=\"checkbox\" value=\"7777\">` +
+		`<input type=\"hidden\" value=\"1\"></div>"}`
+	f, c := authedSite(t)
+	n := 0
 	f.handle("/lots/raise", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"error":1,"msg":"Подождите 2 часа","wait":7200}`))
+		if n++; n == 1 {
+			_, _ = w.Write([]byte(modal))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":false,"msg":"Предложения подняты"}`))
 	})
-	_, err = c.RaiseLots(ctxT(t), 754, 3486)
+	res, err := c.RaiseLots(ctxT(t), 754, []int64{3486, 3500, 3600})
+	if err != nil || res.Message != "Предложения подняты" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	reqs := f.requests("/lots/raise")
+	if len(reqs) != 2 || strings.Join(reqs[1].Form["node_ids[]"], ",") != "3486,3500" {
+		t.Fatalf("запросов %d, второй: %v", len(reqs), reqs[len(reqs)-1].Form)
+	}
+
+	// окно снова и окно без наших разделов: повторов больше нет, это не успех
+	f.handle("/lots/raise", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(modal)) })
 	var re *RaiseError
-	if !errors.As(err, &re) || re.Wait != 7200 || !strings.Contains(re.Message, "Подождите") {
-		t.Fatalf("got %v", err)
+	if _, err := c.RaiseLots(ctxT(t), 754, []int64{3486}); !errors.As(err, &re) || len(f.requests("/lots/raise")) != 4 {
+		t.Fatalf("повторное окно: %v, запросов %d", err, len(f.requests("/lots/raise")))
+	}
+	if _, err := c.RaiseLots(ctxT(t), 754, []int64{42}); !errors.As(err, &re) || len(f.requests("/lots/raise")) != 5 {
+		t.Fatalf("чужие разделы: %v, запросов %d", err, len(f.requests("/lots/raise")))
+	}
+}
+
+func TestWaitFromText(t *testing.T) {
+	for s, want := range map[string]int{
+		"Подождите 45 секунд":          45,
+		"Подождите секунду":            2,
+		"Подождите 10 минут":           540,
+		"Подождите минуту":             60,
+		"Подождите 1 минуту":           60,
+		"Подождите 3 часа.":            9000,
+		"Подождите час":                3600,
+		"Please wait 2 hours":          5400,
+		"Зачекайте 5 хвилин":           240,
+		"Подождите 1 час 20 минут":     4800,
+		"Подождите 999999999999 часов": maxRaiseWait,
+		"Категория не найдена":         0,
+		"Лот 12345 скрыт":              0,
+		"Подождите 0 часов":            0,
+		"":                             0,
+	} {
+		if got := waitFromText(s); got != want {
+			t.Errorf("%q: %d, нужно %d", s, got, want)
+		}
 	}
 }
 

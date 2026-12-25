@@ -44,6 +44,8 @@ interface FpmEventMap {
   order: FpmOrdersCounters;
   orders_counters: FpmOrdersCounters;
   account_status: { state: FpmAccountState; username: string; error: string };
+  /** Уведомление (`fpm.ui.notify`) другого плагина. Своё не приходит; `accountId` пуст. */
+  plugin_notify: { pluginId: string; text: string };
 }
 
 type FpmEventType = keyof FpmEventMap;
@@ -52,6 +54,10 @@ interface FpmEvent<T extends FpmEventType = FpmEventType> {
   type: T;
   /** Внутренний id аккаунта в приложении (не id пользователя FunPay). */
   accountId: string;
+  /** Имя аккаунта в панели. */
+  accountName: string;
+  /** Имя аккаунта на FunPay; пусто, пока аккаунт не подключился. */
+  username: string;
   data: FpmEventMap[T];
 }
 

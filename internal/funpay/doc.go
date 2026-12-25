@@ -63,7 +63,8 @@
 //	SaveLot          POST /lots/offerSave (XHR)   все поля формы urlencoded (+актуальный csrf_token, location=trade).
 //	                                              Ответ JSON: error (строка) и/или errors ([[поле,текст],...] или {поле:текст}).
 //	DeleteLot        POST /lots/offerSave (XHR)   csrf_token, offer_id, deleted=1.
-//	RaiseLots        POST /lots/raise (XHR)       game_id, node_id, node_ids[]; ответ JSON {error,msg,wait,url}.
+//	RaiseLots        POST /lots/raise (XHR)       game_id, node_id, node_ids[]; ответ JSON {error,msg,wait,url} либо
+//	                                              {modal} - окно с выбором разделов, тогда запрос повторяется.
 //
 // Правила разбора формы (LotForm): disabled-поля, кнопки и file-input пропускаются; неотмеченный checkbox не
 // отправляется; radio собирается в одно поле с Options; select без selected отправляет первый option; select внутри

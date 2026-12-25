@@ -19,6 +19,8 @@ export function AddTemplate(arg1:string,arg2:string):Promise<core.TemplateDTO>;
 
 export function AppVersion():Promise<string>;
 
+export function AutoRaise(arg1:string):Promise<core.AutoRaiseDTO>;
+
 export function ChangePassword(arg1:string,arg2:string):Promise<void>;
 
 export function CheckUpdate():Promise<updater.Info>;
@@ -87,6 +89,8 @@ export function NotificationsError():Promise<string>;
 
 export function OpenReleasePage():Promise<void>;
 
+export function PlayNotifySound(arg1:string):Promise<void>;
+
 export function PluginSettings(arg1:string,arg2:string):Promise<Array<plugins.SettingView>>;
 
 export function PluginTabAction(arg1:string,arg2:string,arg3:string,arg4:string,arg5:Record<string, any>):Promise<void>;
@@ -108,6 +112,8 @@ export function SaveLot(arg1:string,arg2:number,arg3:number,arg4:Record<string, 
 export function SendMessage(arg1:string,arg2:number,arg3:string):Promise<void>;
 
 export function ServerSecret(arg1:string):Promise<panel.ServerSecret>;
+
+export function SetAutoRaise(arg1:string,arg2:boolean):Promise<core.AutoRaiseDTO>;
 
 export function SetPluginSettings(arg1:string,arg2:string,arg3:Record<string, any>):Promise<void>;
 

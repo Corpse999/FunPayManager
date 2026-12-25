@@ -445,6 +445,33 @@ func (p *Panel) RaiseLots(ctx context.Context, accountID string, categoryID int6
 	return out, nil
 }
 
+// AutoRaise — автоподнятие лотов аккаунта; Supported == false — нода его ещё не умеет.
+func (p *Panel) AutoRaise(ctx context.Context, accountID string) (core.AutoRaiseDTO, error) {
+	d, err := p.autoRaise(ctx, accountID, nodeapi.MLotsAutoRaise, nodeapi.AccountParams{AccountID: accountID})
+	if errors.Is(err, errOldNode) {
+		return core.AutoRaiseDTO{}, nil
+	}
+	return d, err
+}
+
+func (p *Panel) SetAutoRaise(ctx context.Context, accountID string, on bool) (core.AutoRaiseDTO, error) {
+	return p.autoRaise(ctx, accountID, nodeapi.MLotsSetAutoRaise, nodeapi.AutoRaiseParams{AccountID: accountID, Enabled: on})
+}
+
+var errOldNode = errors.New("Эта версия ноды не умеет поднимать лоты автоматически: обновите ноду")
+
+func (p *Panel) autoRaise(ctx context.Context, accountID, method string, params any) (core.AutoRaiseDTO, error) {
+	var d core.AutoRaiseDTO
+	if err := p.callAccount(ctx, accountID, method, params, &d); err != nil {
+		if strings.HasPrefix(err.Error(), nodeapi.UnknownMethodText) {
+			err = errOldNode
+		}
+		return core.AutoRaiseDTO{}, err
+	}
+	d.Supported, d.Error = true, truncate(sanitize(d.Error), maxAppErrRunes)
+	return d, nil
+}
+
 // ---- плагины ----
 
 func (p *Panel) ListPlugins(ctx context.Context, serverID string) ([]plugins.PluginInfo, error) {

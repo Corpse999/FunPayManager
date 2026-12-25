@@ -20,6 +20,18 @@ type NotifySettings struct {
 	Orders   bool `json:"orders"`
 	Failures bool `json:"failures"`
 	Plugins  bool `json:"plugins"`
+	Sound    bool `json:"sound"`
+	// SoundName — ключ notifySounds; пусто — стандартный звук.
+	SoundName string `json:"sound_name"`
+}
+
+// notifySounds — звуки, которые есть в самой Windows. Значение — её название события: какой файл за ним стоит,
+// пользователь может поменять в параметрах Windows.
+var notifySounds = map[string]string{
+	"":         "Notification.Default",
+	"message":  "Notification.IM",
+	"mail":     "Notification.Mail",
+	"reminder": "Notification.Reminder",
 }
 
 // Settings — настройки панели.
@@ -29,7 +41,7 @@ type Settings struct {
 }
 
 func defaultSettings() Settings {
-	return Settings{Notify: NotifySettings{Enabled: true, Messages: true, Orders: true, Failures: true}}
+	return Settings{Notify: NotifySettings{Enabled: true, Messages: true, Orders: true, Failures: true, Sound: true}}
 }
 
 // loadSettings читает настройки; недостающие поля — по умолчанию. Если сохранённое время автоблокировки
@@ -42,6 +54,9 @@ func loadSettings(v *vault.Vault) Settings {
 	}
 	if err != nil || !slices.Contains(autoLockChoices, st.AutoLockMinutes) {
 		st.AutoLockMinutes = 1
+	}
+	if _, ok := notifySounds[st.Notify.SoundName]; !ok {
+		st.Notify.SoundName = ""
 	}
 	return st
 }
@@ -66,6 +81,9 @@ func (p *Panel) SetSettings(in Settings) error {
 	if !slices.Contains(autoLockChoices, in.AutoLockMinutes) {
 		return errors.New("Недопустимое время автоблокировки")
 	}
+	if _, ok := notifySounds[in.Notify.SoundName]; !ok {
+		return errUnknownSound
+	}
 	if err := s.vault.Put(vaultSettingsKey, in); err != nil {
 		return wrapErr(err)
 	}
@@ -73,6 +91,20 @@ func (p *Panel) SetSettings(in Settings) error {
 	s.settings, s.lastActive = in, p.cfg.clock()
 	s.lkMu.Unlock()
 	return nil
+}
+
+var errUnknownSound = errors.New("Неизвестный звук оповещения")
+
+// NotifySound возвращает событие Windows, которое звучит при выборе звука name.
+func (p *Panel) NotifySound(name string) (string, error) {
+	if _, err := p.need(); err != nil {
+		return "", err
+	}
+	event, ok := notifySounds[name]
+	if !ok {
+		return "", errUnknownSound
+	}
+	return event, nil
 }
 
 func (s *session) getSettings() Settings {

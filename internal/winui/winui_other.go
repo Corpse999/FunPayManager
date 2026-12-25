@@ -13,4 +13,6 @@ func InitCOM() error { return errNotWindows }
 
 func ToastsBlocked(appID string) (all, app bool) { return false, false }
 
-func SetToastName(appID, name string) error { return errNotWindows }
+func SetToastApp(appID, name, icon string) error { return errNotWindows }
+
+func PlaySound(event string) error { return errNotWindows }

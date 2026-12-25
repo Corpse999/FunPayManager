@@ -121,6 +121,10 @@ func methods(c *core.Core, u *updates) map[string]handler {
 		nodeapi.MLotsRaise: val(func(p nodeapi.CategoryParams) (*core.RaiseResult, error) {
 			return c.RaiseLots(bg, p.AccountID, p.CategoryID)
 		}),
+		nodeapi.MLotsAutoRaise: val(func(p nodeapi.AccountParams) (core.AutoRaiseDTO, error) { return c.AutoRaise(p.AccountID) }),
+		nodeapi.MLotsSetAutoRaise: val(func(p nodeapi.AutoRaiseParams) (core.AutoRaiseDTO, error) {
+			return c.SetAutoRaise(p.AccountID, p.Enabled)
+		}),
 
 		nodeapi.MPluginsList:      get(func() (any, error) { return arr(c.ListPlugins()) }),
 		nodeapi.MPluginsEnable:    act(func(p nodeapi.IDParams) error { return c.EnablePlugin(p.ID) }),

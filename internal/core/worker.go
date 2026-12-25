@@ -34,6 +34,8 @@ type worker struct {
 	lastClientLog string
 	orderChecks   int  // сверок превью с историей за текущий опрос (только горутина run)
 	ordersMoved   bool // счётчики заказов изменились: баланс, скорее всего, тоже (только горутина run)
+
+	raiseSkipped map[int64]bool // разделы, о которых уже сказано в журнале (только горутина raiseLoop)
 }
 
 // maxOrderChecks — предел таких сверок за опрос: их вызывает текст покупателя, а запросы идут последовательно.
@@ -79,10 +81,23 @@ func (w *worker) setStatus(f func(st *AccountStatus)) {
 	}
 	w.c.emit("fp:account_status", cur)
 	if cur.State != old.State {
-		w.c.dispatch(w.s, plugins.Event{Type: "account_status", AccountID: w.acc.ID, Data: map[string]any{
-			"state": cur.State, "username": cur.Username, "error": cur.Error,
-		}})
+		w.dispatch("account_status", statusData(cur))
 	}
+}
+
+func statusData(st AccountStatus) map[string]any {
+	return map[string]any{"state": st.State, "username": st.Username, "error": st.Error}
+}
+
+// dispatch отправляет плагинам событие своего аккаунта.
+func (w *worker) dispatch(typ string, data map[string]any) {
+	w.c.dispatch(w.s, plugins.Event{Type: typ, AccountID: w.acc.ID, AccountName: w.acc.Name, Username: w.getStatus().Username, Data: data})
+}
+
+// accountOff сообщает плагинам, что аккаунт выключен или удалён.
+func (c *Core) accountOff(s *session, id, name string) {
+	c.dispatch(s, plugins.Event{Type: "account_status", AccountID: id, AccountName: name,
+		Data: statusData(AccountStatus{State: StateDisabled})})
 }
 
 func (c *Core) dispatch(s *session, ev plugins.Event) {
@@ -107,10 +122,11 @@ func (c *Core) startWorker(s *session, id string) {
 	}
 	if !a.Enabled {
 		c.emit("fp:account_status", AccountStatus{AccountID: id, State: StateDisabled})
+		c.accountOff(s, id, a.Name)
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &worker{c: c, s: s, acc: a, stop: cancel, done: make(chan struct{}),
+	w := &worker{c: c, s: s, acc: a, stop: cancel, done: make(chan struct{}), raiseSkipped: map[int64]bool{},
 		status: AccountStatus{AccountID: id, State: StateConnecting}}
 	s.wmu.Lock()
 	s.workers[id] = w
@@ -197,6 +213,10 @@ func (w *worker) run(ctx context.Context) {
 	w.mu.Lock()
 	w.client = cl
 	w.mu.Unlock()
+	rctx, stopRaise := context.WithCancel(ctx)
+	raiseDone := make(chan struct{})
+	go func() { defer close(raiseDone); w.raiseLoop(rctx, cl) }()
+	defer func() { stopRaise(); <-raiseDone }()
 
 	needInit := true
 	var lastInit time.Time
@@ -324,13 +344,13 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 		if !ev.Missed { // панель на каждое событие перечитывает чат: хватает события о последнем сообщении
 			c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto})
 		}
-		c.dispatch(w.s, plugins.Event{Type: "message", AccountID: id, Data: map[string]any{
+		w.dispatch("message", map[string]any{
 			"chatId": ev.ChatID, "text": m.Text, "author": m.Author, "isMine": m.Mine, "messageId": m.ID,
 			"system": m.System, "authorId": m.AuthorID,
-		}})
+		})
 	case funpay.EventChatsChanged:
 		c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID})
-		c.dispatch(w.s, plugins.Event{Type: "chats_changed", AccountID: id, Data: map[string]any{"chatId": ev.ChatID}})
+		w.dispatch("chats_changed", map[string]any{"chatId": ev.ChatID})
 	case funpay.EventOrdersCounters, funpay.EventNewOrder:
 		d := EventDTO{AccountID: id, Type: string(ev.Type)}
 		data := map[string]any{}
@@ -345,9 +365,9 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 		c.emit("fp:event", d)
 		if ev.Type == funpay.EventNewOrder {
 			c.logf(w.s, id, "info", "account", "новый заказ (активных продаж: "+itoa(d.ActiveSales)+")")
-			c.dispatch(w.s, plugins.Event{Type: "order", AccountID: id, Data: data})
+			w.dispatch("order", data)
 		}
-		c.dispatch(w.s, plugins.Event{Type: "orders_counters", AccountID: id, Data: data})
+		w.dispatch("orders_counters", data)
 	}
 }
 

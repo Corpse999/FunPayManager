@@ -9,10 +9,12 @@ require funpay-manager v0.0.0
 // Общий код (internal/) — из корневого модуля этого репозитория.
 replace funpay-manager => ../
 
-require github.com/wailsapp/wails/v2 v2.17.2
+require (
+	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3
+	github.com/wailsapp/wails/v2 v2.17.2
+)
 
 require (
-	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3 // indirect
 	github.com/PuerkitoBio/goquery v1.14.0 // indirect
 	github.com/andybalholm/cascadia v1.3.5 // indirect
 	github.com/bep/debounce v1.2.1 // indirect

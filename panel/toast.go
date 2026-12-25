@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
+	"git.sr.ht/~jackmordaunt/go-toast/v2"
+	"git.sr.ht/~jackmordaunt/go-toast/v2/tmpl"
+	"git.sr.ht/~jackmordaunt/go-toast/v2/wintoast"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"funpay-manager/internal/panel"
@@ -19,10 +26,14 @@ const (
 	toastQueue = 128
 )
 
+//go:embed build/appicon.png
+var toastIcon []byte
+
 // toaster показывает оповещения Windows. Все обращения к ним идут из одной горутины, закреплённой за потоком:
 // COM инициализируется в потоке, а не в процессе. Поля ниже jobs меняет только она.
 type toaster struct {
 	jobs chan func()
+	icon string // куда положить значок оповещений
 
 	onClick func(id string)
 	ctx     context.Context
@@ -32,8 +43,8 @@ type toaster struct {
 	err     error // последняя ошибка подготовки или показа
 }
 
-func newToaster(onClick func(id string)) *toaster {
-	return &toaster{jobs: make(chan func(), toastQueue), onClick: onClick}
+func newToaster(dir string, onClick func(id string)) *toaster {
+	return &toaster{jobs: make(chan func(), toastQueue), icon: filepath.Join(dir, "toast.png"), onClick: onClick}
 }
 
 // run выполняет задания до закрытия приложения. Поток не освобождается: он завершится вместе с горутиной.
@@ -70,7 +81,11 @@ func (t *toaster) prepare() error {
 		return err
 	}
 	wruntime.OnNotificationResponse(t.ctx, func(r wruntime.NotificationResult) { t.onClick(r.Response.ID) })
-	_ = winui.SetToastName(toastAppID(), toastName) // без имени оповещения всё равно работают
+	icon := t.icon
+	if err := os.WriteFile(icon, toastIcon, 0o600); err != nil {
+		icon = ""
+	}
+	_ = winui.SetToastApp(toastAppID(), toastName, icon) // без имени и значка оповещения всё равно работают
 	t.ready = true
 	return nil
 }
@@ -88,14 +103,34 @@ func (t *toaster) show(n panel.Notification) {
 	if t.err = t.prepare(); t.err != nil {
 		return
 	}
-	opts := wruntime.NotificationOptions{ID: n.ID, Title: n.Title, Body: n.Body}
-	t.err = wruntime.SendNotification(t.ctx, opts)
+	var xml string
+	if xml, t.err = toastXML(n); t.err != nil {
+		return
+	}
+	t.err = wintoast.Push(toastAppID(), xml)
 	if t.err != nil && !t.sent {
 		// Первый показ библиотека проваливает, если COM в потоке уже инициализирован (S_FALSE она считает ошибкой),
 		// а без него не проходит регистрация в prepare. Второй раз COM она не инициализирует.
-		t.err = wruntime.SendNotification(t.ctx, opts)
+		t.err = wintoast.Push(toastAppID(), xml)
 	}
 	t.sent = true
+}
+
+// toastXML собирает оповещение так же, как SendNotification в Wails, но со своим звуком: там его задать нельзя.
+// Щелчок по-прежнему разбирает Wails, поэтому в launch лежат данные в его формате.
+func toastXML(n panel.Notification) (string, error) {
+	launch, err := json.Marshal(map[string]any{"action": "DEFAULT_ACTION", "payload": wruntime.NotificationOptions{ID: n.ID}})
+	if err != nil {
+		return "", err
+	}
+	audio := toast.Silent
+	if n.Sound != "" {
+		audio = "ms-winsoundevent:" + n.Sound
+	}
+	var out bytes.Buffer
+	err = tmpl.XMLTemplate.Execute(&out, &toast.Notification{Title: n.Title, Body: n.Body, Audio: audio, Duration: toast.Short,
+		ActivationType: toast.Foreground, ActivationArguments: base64.StdEncoding.EncodeToString(launch)})
+	return out.String(), err
 }
 
 // check готовит оповещения и возвращает причину, по которой они не работают; nil — всё в порядке.

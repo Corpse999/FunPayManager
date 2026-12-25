@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,12 +111,17 @@ func (c *Core) DeleteAccount(id string) error {
 		return err
 	}
 	s.lcMu.Lock()
+	old, _ := s.accs.Get(id)
 	c.stopWorkerLocked(s, id)
 	err = s.accs.Delete(id)
+	if err == nil {
+		_ = s.st.KVDelete(raiseKV, id)
+	}
 	s.lcMu.Unlock()
 	if err != nil {
 		return c.wrap(err)
 	}
+	c.accountOff(s, id, old.Name)
 	c.logf(s, id, "info", "core", "аккаунт удалён")
 	return nil
 }
@@ -658,7 +664,7 @@ func (c *Core) RaiseLots(ctx context.Context, accountID string, nodeID int64) (*
 	if err != nil {
 		return nil, c.wrap(err, w.secrets()...)
 	}
-	msg, err := cl.RaiseLots(ctx, gameID, nodeID)
+	res, err := cl.RaiseLots(ctx, gameID, []int64{nodeID})
 	var re *funpay.RaiseError
 	if errors.As(err, &re) {
 		m := re.Message
@@ -671,10 +677,7 @@ func (c *Core) RaiseLots(ctx context.Context, accountID string, nodeID int64) (*
 		return nil, c.wrap(err, w.secrets()...)
 	}
 	c.logf(s, accountID, "info", "core", "подняты лоты категории "+strconv.FormatInt(nodeID, 10))
-	if msg == "" {
-		msg = "Лоты подняты"
-	}
-	return &RaiseResult{OK: true, Message: msg}, nil
+	return &RaiseResult{OK: true, Message: cmp.Or(res.Message, "Лоты подняты"), Wait: res.Wait}, nil
 }
 
 // ---- плагины ----
