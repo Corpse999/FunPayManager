@@ -1,8 +1,9 @@
-import {KeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
+import {KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {createBus} from './bus'
 import {fpBus, useApp} from './ctx'
-import {Confirm, Empty, Modal} from './ui'
+import {Confirm, Empty, FIELD_MIN, Modal, ResizeGrip, starsText} from './ui'
+import {loadReview, useReview, watchReviews} from './reviews'
 import type {Chat, Message, Template, UserStatus} from './types'
 import {useShowUserStatus} from './prefs'
 
@@ -10,10 +11,9 @@ const MAX_LEN = 2000
 
 // Высота поля ввода: меняется перетаскиванием полоски над полем, запоминается между запусками.
 const COMPOSER_KEY = 'funpay-manager-composer-height'
-const COMPOSER_MIN = 40 // одна строка текста с отступами
 const COMPOSER_DEFAULT = 80
-const composerMax = () => Math.max(COMPOSER_MIN, Math.min(400, Math.round(window.innerHeight * 0.5)))
-const clampComposer = (h: number) => Math.round(Math.max(COMPOSER_MIN, Math.min(composerMax(), h)))
+const composerMax = () => Math.max(FIELD_MIN, Math.min(400, Math.round(window.innerHeight * 0.5)))
+const clampComposer = (h: number) => Math.round(Math.max(FIELD_MIN, Math.min(composerMax(), h)))
 function readComposerHeight(): number {
   try {
     const v = Number(localStorage.getItem(COMPOSER_KEY))
@@ -151,6 +151,42 @@ function ChatImage({accountId, url, onResize}: {accountId: string; url: string; 
     </>
   )
 }
+
+// Под уведомлением об отзыве: сколько звёзд поставил покупатель и кнопка, открывающая сам отзыв.
+function ReviewLine({accountId, order, onResize}: {accountId: string; order: string; onResize: () => void}) {
+  const {stars, review, error, loading} = useReview(accountId, order)
+  const [open, setOpen] = useState(false)
+  useEffect(onResize, [stars, review, error, loading, onResize])
+
+  const shown = stars > 0 && <span className="stars" role="img" aria-label={`Оценка ${stars} из 5`}>{starsText(stars)}</span>
+  const note = loading ? 'Загрузка оценки…' : error ? 'Оценку узнать не удалось' : review ? 'Отзыва к заказу нет' : ''
+  return (
+    <div className="msg-review">
+      {shown || (note && <span className="small">{note}</span>)}
+      <button className="btn sm" onClick={() => { setOpen(true); loadReview(accountId, order) }}>Посмотреть отзыв</button>
+      {open && (
+        <Modal title={`Отзыв к заказу #${order}`} onClose={() => setOpen(false)}>
+          {error && <div className="error-box">{error}</div>}
+          {shown && <div className="review-stars">{shown} <span className="muted">{stars} из 5</span></div>}
+          {!review && loading && <div className="muted">Загрузка…</div>}
+          {!review && !loading && !error && ( // сам отзыв не перечитывается: покупатель может менять его сколько угодно
+            <p>Покупатель изменил отзыв. <button className="link-btn" onClick={() => loadReview(accountId, order)}>Показать новый</button></p>
+          )}
+          {review && !review.exists && <p>На странице заказа отзыва нет: возможно, покупатель его удалил.</p>}
+          {review?.exists && (
+            <>
+              <p className={'review-text' + (review.text ? '' : ' muted')}>{review.text || 'Покупатель не оставил текста.'}</p>
+              <p className="muted small">{review.lot && <>Товар: {review.lot}<br /></>}{review.hasReply ? 'Вы ответили на этот отзыв.' : 'Вы ещё не ответили на этот отзыв.'}</p>
+            </>
+          )}
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+// Оценки скольких последних отзывов чат загружает сам; остальные — по кнопке.
+const AUTO_REVIEWS = 5
 
 function mergeMessages(a: Message[], b: Message[]): Message[] {
   const byId = new Map<number, Message>()
@@ -333,7 +369,6 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
   }, [menu])
   const ref = useRef<HTMLTextAreaElement>(null)
   const [height, setHeight] = useState(readComposerHeight)
-  const drag = useRef<{y: number; h: number} | null>(null)
 
   // при уменьшении окна поле не должно занимать больше половины его высоты
   useEffect(() => {
@@ -343,29 +378,6 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
   }, [])
   const saveHeight = (h: number) => {
     try { localStorage.setItem(COMPOSER_KEY, String(h)) } catch { /* не критично */ }
-  }
-  function onGripDown(e: ReactPointerEvent<HTMLDivElement>) {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = {y: e.clientY, h: height}
-  }
-  function onGripMove(e: ReactPointerEvent<HTMLDivElement>) {
-    const d = drag.current
-    if (d) setHeight(clampComposer(d.h + d.y - e.clientY)) // тянем вверх — поле растёт
-  }
-  function onGripUp() {
-    if (!drag.current) return
-    drag.current = null
-    saveHeight(height)
-  }
-  function onGripKey(e: KeyboardEvent<HTMLDivElement>) {
-    const step = e.key === 'ArrowUp' ? 20 : e.key === 'ArrowDown' ? -20 : 0
-    if (!step) return
-    e.preventDefault()
-    const h = clampComposer(height + step)
-    setHeight(h)
-    saveHeight(h)
   }
 
   const loadTpls = useCallback(() => {
@@ -415,12 +427,8 @@ function Composer(props: {accountId: string; chatId: number; onSent: () => void}
 
   return (
     <div className="composer">
-      <div className="composer-grip" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту поля ввода"
-        aria-valuemin={COMPOSER_MIN} aria-valuemax={composerMax()} aria-valuenow={height} tabIndex={0}
-        title="Потяните, чтобы изменить высоту поля. Двойной щелчок — исходная высота"
-        onPointerDown={onGripDown} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}
-        onKeyDown={onGripKey}
-        onDoubleClick={() => { const h = clampComposer(COMPOSER_DEFAULT); setHeight(h); saveHeight(h) }} />
+      <ResizeGrip edge="top" height={height} max={composerMax()} onChange={setHeight} onDone={saveHeight}
+        onReset={() => { const h = clampComposer(COMPOSER_DEFAULT); setHeight(h); saveHeight(h) }} />
       <div className="composer-box">
         <textarea
           ref={ref}
@@ -513,6 +521,9 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
     return () => api.openedChat('', 0)
   }, [accountId, chat.id])
 
+  const lastReviews = [...new Set(msgs.map(m => m.review_order).filter(o => o).reverse())].slice(0, AUTO_REVIEWS).join(' ')
+  useEffect(() => watchReviews(accountId, lastReviews ? lastReviews.split(' ') : []), [accountId, lastReviews])
+
   const unreadRef = useRef(chat.unread)
   unreadRef.current = chat.unread
 
@@ -594,6 +605,7 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
           <div key={m.id || 'n' + i} className={'msg' + (m.mine ? ' mine' : '') + (m.system ? ' system' : '')}>
             {!m.system && <div className="msg-meta">{m.mine ? 'Вы' : m.author}{m.time ? ' · ' + m.time : ''}</div>}
             {m.text && <div className="msg-text">{m.text}</div>}
+            {m.review_order && <ReviewLine accountId={accountId} order={m.review_order} onResize={keepBottom} />}
             {m.image_url && <ChatImage accountId={accountId} url={m.image_url} onResize={keepBottom} />}
           </div>
         ))}

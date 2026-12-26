@@ -47,7 +47,9 @@ input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea {
   background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; width: 100%;
 }
-textarea { resize: vertical; }
+textarea { resize: none; min-height: 40px; }
+.textarea-box { position: relative; display: block; padding-bottom: 14px; }
+.textarea-box textarea { display: block; }
 input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--muted); }
 select { width: auto; min-width: 140px; }
 .field select, .form-grid select { width: 100%; }
@@ -142,20 +144,26 @@ select { width: auto; min-width: 140px; }
 .msg-img-btn .msg-img { margin-top: 0; }
 .img-view-btn { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; cursor: zoom-out; }
 .img-view img { max-width: 94vw; max-height: 94vh; border-radius: 6px; }
+.msg-review { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+.stars { color: var(--warn); letter-spacing: 1px; white-space: nowrap; }
+.review-stars { font-size: 18px; } .review-stars .muted { font-size: 14px; }
+.review-text { white-space: pre-wrap; word-break: break-word; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
 .composer { border-top: 1px solid var(--border); padding: 8px 12px; }
 .composer { position: relative; flex: none; }
-.composer-grip { position: absolute; top: 0; left: 0; right: 0; height: 14px; cursor: ns-resize; touch-action: none; }
-.composer-grip::after { content: ''; position: absolute; top: 5px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--border); transition: background .15s; }
-.composer-grip:hover::after { background: var(--muted); }
-.composer-grip:focus-visible { outline: none; }
-.composer-grip:focus-visible::after { background: var(--accent); height: 6px; top: 4px; border-radius: 3px; }
+/* полоска, которой меняют высоту поля ввода: в чате над полем, в формах под ним */
+.grip { position: absolute; left: 0; right: 0; height: 14px; cursor: ns-resize; touch-action: none; }
+.grip.top { top: 0; } .grip.bottom { bottom: 0; }
+.grip::after { content: ''; position: absolute; top: 5px; left: 50%; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--border); transition: background .15s; }
+.grip:hover::after { background: var(--muted); }
+.grip:focus-visible { outline: none; }
+.grip:focus-visible::after { background: var(--accent); height: 6px; top: 4px; border-radius: 3px; }
 .composer-box { background: var(--bg3); border: 1px solid var(--border); border-radius: 10px; transition: border-color .15s; }
 .composer-box:focus-within { border-color: var(--muted); }
 /* поле ввода внутри рамки: кольцо рисует сама рамка */
 .composer-box textarea:focus-visible { outline: none; }
 .composer-box:has(textarea:focus-visible) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.composer-box textarea { display: block; resize: none; min-height: 40px; box-sizing: border-box; background: transparent; border: 0; border-radius: 10px 10px 0 0; padding: 10px 12px; }
+.composer-box textarea { display: block; background: transparent; border: 0; border-radius: 10px 10px 0 0; padding: 10px 12px; }
 .composer-tools { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 8px; border-top: 1px solid var(--border); }
 .composer-tools .menu-wrap { margin-right: auto; }
 .composer-tools .btn.ghost { color: var(--muted); padding: 6px 10px; }
@@ -178,7 +186,7 @@ select { width: auto; min-width: 140px; }
 .tpl-item-text { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-editor { flex: 1; min-width: 0; min-height: 0; }
 .tpl-text { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.tpl-text textarea { flex: 1; min-height: 80px; resize: none; }
+.tpl-text textarea { flex: 1; min-height: 80px; }
 .tpl-text-label { display: flex; justify-content: space-between; }
 .tpl-actions { display: flex; align-items: center; gap: 8px; }
 .tpl-actions .spacer { flex: 1; }
@@ -190,7 +198,7 @@ select { width: auto; min-width: 140px; }
 }
 
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.modal { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; width: 460px; max-width: 92vw; max-height: 90vh; display: flex; flex-direction: column; }
+.modal { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; width: 460px; max-width: 92vw; max-height: 90vh; display: flex; flex-direction: column; color: var(--text); text-align: left; }
 .modal.wide { width: 720px; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .modal-head h3 { margin: 0; }

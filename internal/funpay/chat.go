@@ -41,6 +41,9 @@ type Message struct {
 	// Mine в этом случае ничего не означает, не отвечайте на такие сообщения автоматически.
 	MineKnown bool
 	System    bool // системное сообщение FunPay
+	// ReviewOrder: номер заказа, если это уведомление FunPay об отзыве покупателя. Только у сообщений из истории:
+	// такой же текст, набранный покупателем, уведомлением не считается.
+	ReviewOrder string
 }
 
 // Chats возвращает список чатов (объект chat_bookmarks runner'а).
@@ -231,6 +234,9 @@ func (c *Client) ChatHistory(ctx context.Context, chatID int64, beforeMessageID 
 		msg.ChatID = chatID
 		msg.AuthorID = int64(m.Author)
 		msg.System = msg.AuthorID == 0
+		if msg.System {
+			msg.ReviewOrder = reviewOrder(msg.Text, uname)
+		}
 		msg.Mine = msg.AuthorID == uid
 		msg.MineKnown = true
 		// имя автора указано только в первом сообщении серии; запоминаем для последующих

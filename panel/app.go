@@ -191,6 +191,11 @@ func (a *App) GetUserStatus(accountID string, userID int64) (core.UserStatusDTO,
 	return a.panel.GetUserStatus(a.bg(), accountID, userID)
 }
 
+// OrderReview — отзыв покупателя к заказу (кнопка в чате).
+func (a *App) OrderReview(accountID, orderID string) (core.OrderReviewDTO, error) {
+	return a.panel.OrderReview(a.bg(), accountID, orderID)
+}
+
 // ---- шаблоны (локально) ----
 
 func (a *App) ListTemplates() ([]core.TemplateDTO, error) { return a.panel.ListTemplates() }

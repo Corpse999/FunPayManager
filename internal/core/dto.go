@@ -65,6 +65,10 @@ type MessageDTO struct {
 	Time     string `json:"time"`
 	Mine     bool   `json:"mine"`
 	System   bool   `json:"system"`
+	// ReviewOrder — номер заказа из уведомления FunPay об отзыве; пусто — это другое сообщение.
+	ReviewOrder string `json:"review_order,omitempty"`
+	// Stars — оценка из этого отзыва, 1–5. Есть только в событиях; 0 — её нет или узнать не удалось.
+	Stars int `json:"stars,omitempty"`
 }
 
 // EventDTO — событие FunPay для фронтенда ("fp:event").
@@ -158,7 +162,7 @@ type LogDTO struct {
 	Message   string `json:"message"`
 }
 
-// OrderReviewDTO — отзыв покупателя к заказу (для плагинов).
+// OrderReviewDTO — отзыв покупателя к заказу.
 type OrderReviewDTO struct {
 	Exists   bool   `json:"exists"`
 	Stars    int    `json:"stars"`

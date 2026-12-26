@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -429,5 +430,96 @@ func TestAutoresponderSlowRegexSkipsOnlyItsRule(t *testing.T) {
 	}
 	if s := e.host.sentList(); len(s) != 1 || s[0] != "acc1|10|Единицы." {
 		t.Fatalf("%q, журнал %v", s, e.logs("autoresponder"))
+	}
+}
+
+// В нерабочее время покупатель получает только сообщение об отсутствии, в рабочее - приветствие.
+func TestAutoresponderNoGreetingWhileAway(t *testing.T) {
+	now := time.Now()
+	hours := func(from, to time.Duration) string {
+		return now.Add(from).Format("15:04") + "-" + now.Add(to).Format("15:04")
+	}
+	for name, c := range map[string]struct {
+		set  map[string]any
+		want string
+	}{
+		"нерабочее время":          {map[string]any{"away_mode": "schedule", "work_hours": hours(2*time.Hour, 4*time.Hour)}, "Меня нет."},
+		"рабочее время":            {map[string]any{"away_mode": "schedule", "work_hours": hours(-2*time.Hour, 2*time.Hour)}, "Привет, Аня!"},
+		"всегда нет на месте":      {map[string]any{"away_mode": "always"}, "Меня нет."},
+		"режим выключен":           {map[string]any{"away_mode": "off"}, "Привет, Аня!"},
+		"текст об отсутствии пуст": {map[string]any{"away_mode": "always", "away_text": ""}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, 5*time.Second)
+			set := map[string]any{"delay_sec": 0.0, "greet_text": "Привет, {buyer}!", "away_text": "Меня нет.", "rules": ""}
+			for k, v := range c.set {
+				set[k] = v
+			}
+			installAutoresponder(t, e, set)
+			e.waitLog("autoresponder", "известных чатов отмечено")
+			for id := 1; id <= 2; id++ { // после второго сообщения приветствие тоже не приходит
+				e.mgr.Dispatch(Event{Type: "message", AccountID: "acc1", Data: map[string]any{
+					"chatId": 5, "messageId": id, "text": "вопрос", "author": "Аня", "isMine": false, "authorId": 7}})
+			}
+			time.Sleep(1500 * time.Millisecond)
+			want := []string{}
+			if c.want != "" {
+				want = append(want, "acc1|5|"+c.want)
+			}
+			if got := e.host.sentList(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("отправлено %q, нужно %q", got, want)
+			}
+		})
+	}
+}
+
+// Рабочие часы считаются в выбранном поясе, для Европы - с переходом на летнее время.
+func TestAutoresponderTimezone(t *testing.T) {
+	at := func(s string) int64 {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.UnixMilli()
+	}
+	server := func(s string) string { return time.UnixMilli(at(s)).Format("02.01 15:04") }
+	for zone, cases := range map[string]map[string]string{
+		"+3":     {"2026-01-15T06:00:00Z": "15.01 09:00", "2026-07-15T22:30:00Z": "16.07 01:30"},
+		"+12":    {"2026-12-31T12:00:00Z": "01.01 00:00"},
+		"+0eu":   {"2026-01-15T06:00:00Z": "15.01 06:00", "2026-07-15T06:00:00Z": "15.07 07:00"},
+		"+1eu":   {"2026-03-29T00:59:00Z": "29.03 01:59", "2026-03-29T01:00:00Z": "29.03 03:00", "2026-10-25T00:59:00Z": "25.10 02:59", "2026-10-25T01:00:00Z": "25.10 02:00"},
+		"+2eu":   {"2027-03-28T01:00:00Z": "28.03 04:00", "2027-10-31T01:00:00Z": "31.10 03:00"},
+		"server": {"2026-01-15T06:00:00Z": server("2026-01-15T06:00:00Z"), "2026-07-15T06:00:00Z": server("2026-07-15T06:00:00Z")},
+	} {
+		t.Run(zone, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, 5*time.Second)
+			var js strings.Builder
+			for s := range cases {
+				fmt.Fprintf(&js, "\nfpm.log.info(%q + fmtTime(%d));", s+" = ", at(s))
+			}
+			installAutoresponderWith(t, e, map[string]any{"timezone": zone}, func(src string) string { return src + js.String() })
+			for s, want := range cases {
+				e.waitLog("autoresponder", s+" = "+want)
+			}
+		})
+	}
+	// граница рабочего дня: 9:00-23:00 по Москве - это 6:00-20:00 UTC
+	e := newEnv(t, 5*time.Second)
+	js := "\nfpm.log.info(\"нет на месте: \" + [" // за минуту до начала, начало, за минуту до конца, конец
+	for _, s := range []string{"2026-01-15T05:59:00Z", "2026-01-15T06:00:00Z", "2026-01-15T19:59:00Z", "2026-01-15T20:00:00Z"} {
+		js += fmt.Sprintf("isAway(%d),", at(s))
+	}
+	installAutoresponderWith(t, e, map[string]any{"timezone": "+3", "away_mode": "schedule", "work_hours": "09:00-23:00"},
+		func(src string) string { return src + js + "].join());" })
+	e.waitLog("autoresponder", "нет на месте: true,false,false,true")
+	clock := func() string {
+		return "09:00-23:00, по часам плагина сейчас " + time.Now().UTC().Add(3*time.Hour).Format("15:04")
+	}
+	before := clock()
+	raw, err := e.mgr.RenderTab("autoresponder", "main")
+	if err != nil || !strings.Contains(string(raw), before) && !strings.Contains(string(raw), clock()) { // минута могла смениться
+		t.Fatalf("%s %v", raw, err)
 	}
 }

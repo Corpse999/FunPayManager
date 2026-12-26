@@ -245,6 +245,8 @@ export namespace core {
 	    time: string;
 	    mine: boolean;
 	    system: boolean;
+	    review_order?: string;
+	    stars?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new MessageDTO(source);
@@ -261,9 +263,31 @@ export namespace core {
 	        this.time = source["time"];
 	        this.mine = source["mine"];
 	        this.system = source["system"];
+	        this.review_order = source["review_order"];
+	        this.stars = source["stars"];
 	    }
 	}
 	
+	export class OrderReviewDTO {
+	    exists: boolean;
+	    stars: number;
+	    text: string;
+	    hasReply: boolean;
+	    lot: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OrderReviewDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exists = source["exists"];
+	        this.stars = source["stars"];
+	        this.text = source["text"];
+	        this.hasReply = source["hasReply"];
+	        this.lot = source["lot"];
+	    }
+	}
 	export class RaiseResult {
 	    ok: boolean;
 	    message: string;

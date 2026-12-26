@@ -1,6 +1,6 @@
 import * as App from '../wailsjs/go/main/App'
 import type {
-  Account, AccountInput, AccountPublic, AccountStatus, AutoRaise, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NodeUpdateStatus, NodeVersion, NotifyTarget, PanelSettings, PluginInfo,
+  Account, AccountInput, AccountPublic, AccountStatus, AutoRaise, Chat, LogEntry, Lot, LotForm, MigrateResult, Message, NodeUpdateStatus, NodeVersion, NotifyTarget, OrderReview, PanelSettings, PluginInfo,
   RaiseResult, SaveLotResult, ServerInfo, ServerSecret, SettingView, TabInfo, Template, UpdateInfo, UserStatus,
 } from './types'
 
@@ -65,6 +65,7 @@ export const api = {
   sendMessage: (acc: string, chat: number, text: string) => App.SendMessage(acc, chat, text),
   markChatRead: (acc: string, chat: number) => App.MarkChatRead(acc, chat),
   getUserStatus: (acc: string, user: number) => c<UserStatus>(App.GetUserStatus(acc, user)),
+  orderReview: (acc: string, order: string) => c<OrderReview>(App.OrderReview(acc, order)),
 
   listTemplates: () => list<Template>(App.ListTemplates()),
   addTemplate: (title: string, text: string) => c<Template>(App.AddTemplate(title, text)),

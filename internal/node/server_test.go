@@ -512,3 +512,18 @@ func TestAccountsImportIdempotent(t *testing.T) {
 		t.Fatalf("%d %+v", st, cr)
 	}
 }
+
+func TestOrderReviewMethod(t *testing.T) {
+	n := newTestNode(t)
+	var acc accounts.Public
+	n.ok(nodeapi.MAccountsAdd, core.AccountInput{Name: "A", GoldenKey: "0123456789abcdef0123456789abcdef"}, &acc)
+	// номер заказа дошёл до проверки в core
+	st, cr := n.call(nodeapi.MOrdersReview, nodeapi.OrderParams{AccountID: acc.ID, OrderID: "../x"})
+	if st != 200 || cr.Error != "Некорректный номер заказа" {
+		t.Fatalf("status=%d %+v", st, cr)
+	}
+	st, cr = n.call(nodeapi.MOrdersReview, nodeapi.OrderParams{AccountID: acc.ID, OrderID: "ABCD1234"})
+	if st != 200 || cr.Error == "" || strings.Contains(cr.Error, "номер заказа") {
+		t.Fatalf("status=%d %+v", st, cr)
+	}
+}

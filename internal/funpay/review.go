@@ -17,6 +17,19 @@ var orderIDRe = regexp.MustCompile(`^[A-Za-z0-9]{6,12}$`)
 // ValidOrderID сообщает, похоже ли s на номер заказа FunPay (без «#»).
 func ValidOrderID(s string) bool { return orderIDRe.MatchString(s) }
 
+var reviewNoticeRe = regexp.MustCompile(`^(?:Покупатель|The buyer)\s+(\S+)\s+(?:написал отзыв к заказу|изменил отзыв к заказу|` +
+	`has given feedback to the order|has edited their feedback to the order)\s+#([A-Za-z0-9]{6,12})\b`)
+
+// reviewOrder возвращает номер заказа (без «#») из уведомления FunPay о новом или изменённом отзыве; пусто - это не оно
+// или отзыв оставил сам пользователь me.
+func reviewOrder(text, me string) string {
+	f := reviewNoticeRe.FindStringSubmatch(cleanText(text))
+	if f == nil || strings.EqualFold(f[1], me) {
+		return ""
+	}
+	return f[2]
+}
+
 // ReplyReview публикует ответ продавца на отзыв покупателя к заказу orderID
 // (POST /orders/review, как кнопка «Ответить» на странице заказа). Повторный вызов заменяет ответ.
 // ВНИМАНИЕ: формат ответа сайта взят из открытых клиентов FunPay, на живом сайте не проверен.

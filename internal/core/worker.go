@@ -35,11 +35,24 @@ type worker struct {
 	orderChecks   int  // сверок превью с историей за текущий опрос (только горутина run)
 	ordersMoved   bool // счётчики заказов изменились: баланс, скорее всего, тоже (только горутина run)
 
+	reviewStars map[string]int // оценки для событий текущего опроса: номер заказа -> звёзды (только горутина run)
+	reviewFails int            // ошибок чтения подряд (только горутина run)
+	reviewAfter time.Time      // раньше оценки не читать (только горутина run)
+
 	raiseSkipped map[int64]bool // разделы, о которых уже сказано в журнале (только горутина raiseLoop)
 }
 
 // maxOrderChecks — предел таких сверок за опрос: их вызывает текст покупателя, а запросы идут последовательно.
 const maxOrderChecks = 5
+
+// Оценки в уведомлении об отзыве нет, она читается со страницы заказа. Пока это идёт, события и опрос ждут.
+const (
+	maxReviewReads = 5               // заказов за опрос
+	reviewTimeout  = 4 * time.Second // на весь опрос; оповещение о заказе ждёт сообщение об оплате 10 секунд, нужен запас
+	reviewRetry    = time.Second     // пауза перед повтором: отзыв может появиться на странице не сразу
+	maxReviewFails = 3               // ошибок подряд до паузы
+	reviewPause    = 5 * time.Minute // пауза после них или сразу после отказа FunPay
+)
 
 // clientLog пишет предупреждения клиента (пропущенные битые элементы) в журнал; повторы подряд подавляются.
 func (w *worker) clientLog(format string, args ...any) {
@@ -283,6 +296,7 @@ func (w *worker) run(ctx context.Context) {
 			hadError = false
 		}
 		w.orderChecks = 0
+		w.readStars(ctx, cl, evs)
 		for _, ev := range evs {
 			w.handleEvent(ctx, cl, ev)
 		}
@@ -341,12 +355,13 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 			return
 		}
 		dto := toMessageDTO(m)
+		dto.Stars = w.reviewStars[m.ReviewOrder]
 		if !ev.Missed || !m.Mine { // о чужом сообщении панель оповещает, даже если после него в чате уже есть новые
 			c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto, Missed: ev.Missed})
 		}
 		w.dispatch("message", map[string]any{
 			"chatId": ev.ChatID, "text": m.Text, "author": m.Author, "isMine": m.Mine, "messageId": m.ID,
-			"system": m.System, "authorId": m.AuthorID,
+			"system": m.System, "authorId": m.AuthorID, "stars": dto.Stars,
 		})
 	case funpay.EventChatsChanged:
 		c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID})
@@ -369,6 +384,44 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 		}
 		w.dispatch("orders_counters", data)
 	}
+}
+
+// readStars читает оценки из отзывов, о которых сообщают события. Не во время их раздачи, а до неё: плагины рассчитывают,
+// что сообщения одного опроса приходят подряд, и среди них может быть ответ продавца на вопрос покупателя.
+func (w *worker) readStars(ctx context.Context, cl *funpay.Client, evs []funpay.Event) {
+	w.reviewStars = map[string]int{}
+	cctx, cancel := context.WithTimeout(ctx, reviewTimeout)
+	defer cancel()
+	for _, ev := range evs {
+		if ev.Message == nil || ev.Message.ReviewOrder == "" {
+			continue
+		}
+		order := ev.Message.ReviewOrder
+		if _, known := w.reviewStars[order]; known {
+			continue
+		}
+		if len(w.reviewStars) >= maxReviewReads || cctx.Err() != nil || time.Now().Before(w.reviewAfter) {
+			return
+		}
+		r, err := cl.OrderReview(cctx, order)
+		if (err != nil || !r.Exists) && !refused(err) && sleepCtx(cctx, reviewRetry) {
+			r, err = cl.OrderReview(cctx, order)
+		}
+		if err == nil {
+			w.reviewFails = 0
+		} else if w.reviewFails++; refused(err) || w.reviewFails >= maxReviewFails {
+			w.reviewFails, w.reviewAfter = 0, time.Now().Add(reviewPause)
+		}
+		if err != nil && ctx.Err() == nil {
+			w.clientLog("не удалось узнать оценку в отзыве к заказу #%s: %s", order, w.c.humanError(err, w.secrets()...))
+		}
+		w.reviewStars[order] = r.Stars
+	}
+}
+
+// refused: FunPay отказал в запросе, повторять его сразу нельзя.
+func refused(err error) bool {
+	return errors.Is(err, funpay.ErrRateLimited) || errors.Is(err, funpay.ErrUnauthorized)
 }
 
 // fullMessage возвращает сообщение с достоверным авторством. Poll уже подгружает последние сообщения

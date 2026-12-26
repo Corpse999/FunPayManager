@@ -110,3 +110,21 @@ func TestOrderReviewRequest(t *testing.T) {
 		t.Fatal("invalid order id accepted")
 	}
 }
+
+func TestReviewOrder(t *testing.T) {
+	for text, want := range map[string]string{
+		"Покупатель yarmiss написал отзыв к заказу #QKVHWUVD.":                       "QKVHWUVD",
+		"Покупатель yarmiss изменил отзыв к заказу #QKVHWUVD.":                       "QKVHWUVD",
+		"The buyer yarmiss has given feedback to the order #QKVHWUVD.":               "QKVHWUVD",
+		"The buyer yarmiss has edited their feedback to the order #QKVHWUVD.":        "QKVHWUVD",
+		"Покупатель yarmiss удалил отзыв к заказу #QKVHWUVD.":                        "",
+		"Продавец shop ответил на отзыв к заказу #QKVHWUVD.":                         "",
+		"Покупатель yarmiss оплатил заказ #QKVHWUVD. Лот: написал отзыв к заказу #X": "",
+		"Покупатель yarmiss написал отзыв к заказу #QKVHWUVDQKVHWUVD.":               "",
+		"Покупатель Shop написал отзыв к заказу #QKVHWUVD.":                          "", // покупали мы
+	} {
+		if got := reviewOrder(text, "shop"); got != want {
+			t.Errorf("%q: %q, нужно %q", text, got, want)
+		}
+	}
+}

@@ -233,7 +233,7 @@ func (c *Core) GetChatImage(ctx context.Context, accountID, imageURL string) (st
 
 func toMessageDTO(m funpay.Message) MessageDTO {
 	return MessageDTO{ID: m.ID, ChatID: m.ChatID, AuthorID: m.AuthorID, Author: m.Author, Text: m.Text,
-		ImageURL: m.ImageURL, Time: m.Time, Mine: m.Mine, System: m.System}
+		ImageURL: m.ImageURL, Time: m.Time, Mine: m.Mine, System: m.System, ReviewOrder: m.ReviewOrder}
 }
 
 func (c *Core) SendMessage(ctx context.Context, accountID string, chatID int64, text string) error {
@@ -267,7 +267,15 @@ func (c *Core) sendMessage(ctx context.Context, s *session, accountID string, ch
 	return c.wrapAction(cl.SendMessage(ctx, chatID, text), w.secrets()...)
 }
 
-// orderReview читает отзыв покупателя к заказу orderID.
+// OrderReview читает отзыв покупателя к заказу orderID (номер без «#»).
+func (c *Core) OrderReview(ctx context.Context, accountID, orderID string) (OrderReviewDTO, error) {
+	s, err := c.need()
+	if err != nil {
+		return OrderReviewDTO{}, err
+	}
+	return c.orderReview(ctx, s, accountID, orderID)
+}
+
 func (c *Core) orderReview(ctx context.Context, s *session, accountID, orderID string) (OrderReviewDTO, error) {
 	if !funpay.ValidOrderID(orderID) {
 		return OrderReviewDTO{}, errText("Некорректный номер заказа")

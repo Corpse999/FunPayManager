@@ -706,6 +706,9 @@ func (c *connector) deliver(name string, data []byte) {
 		if json.Unmarshal(data, &ev) != nil || !c.accountKnown(ev.AccountID) {
 			return
 		}
+		if ev.Message != nil {
+			checkReview(ev.Message)
+		}
 		c.publish("fp:event", ev)
 	case nodeapi.EventAccountStatus:
 		var st core.AccountStatus

@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {pluginUiBus, useApp} from './ctx'
-import {Empty} from './ui'
+import {Empty, TextArea} from './ui'
 import type {UINode} from './types'
 
 type Values = Record<string, string | boolean>
@@ -67,7 +67,7 @@ function Node(props: {n: UINode; values: Values; setValue: (id: string, v: strin
       return (
         <label className="field">
           <span className="field-label">{text(n.label)}</span>
-          <textarea rows={4} placeholder={text(n.placeholder)} value={text(values[n.id ?? ''])} onChange={e => n.id && setValue(n.id, e.target.value)} />
+          <TextArea rows={4} aria-label={text(n.label)} placeholder={text(n.placeholder)} value={text(values[n.id ?? ''])} onChange={e => n.id && setValue(n.id, e.target.value)} />
         </label>
       )
     case 'select':

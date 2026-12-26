@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
-import {Confirm, Empty, Field, Modal} from './ui'
+import {Confirm, Empty, Field, Modal, TextArea} from './ui'
 import type {PluginInfo, SettingView} from './types'
 
 const PERMS: Record<string, string> = {
@@ -90,7 +90,7 @@ function SettingsModal(props: {serverId: string; plugin: PluginInfo; onClose: ()
           </label>
         )
       case 'textarea':
-        return <Field key={f.key} label={label}><textarea rows={4} value={str(vals[f.key])} onChange={e => set(f.key, e.target.value)} /></Field>
+        return <Field key={f.key} label={label}><TextArea rows={4} aria-label={label} value={str(vals[f.key])} onChange={e => set(f.key, e.target.value)} /></Field>
       case 'select':
         return (
           <Field key={f.key} label={label}>

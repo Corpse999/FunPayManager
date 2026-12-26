@@ -104,6 +104,10 @@ func methods(c *core.Core, u *updates) map[string]handler {
 			return c.GetUserStatus(bg, p.AccountID, p.UserID)
 		}),
 
+		nodeapi.MOrdersReview: val(func(p nodeapi.OrderParams) (core.OrderReviewDTO, error) {
+			return c.OrderReview(bg, p.AccountID, p.OrderID)
+		}),
+
 		nodeapi.MLotsList: listOf(func(p nodeapi.AccountParams) ([]core.LotDTO, error) {
 			return c.GetLots(bg, p.AccountID)
 		}),

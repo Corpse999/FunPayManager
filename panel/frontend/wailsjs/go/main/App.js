@@ -170,6 +170,10 @@ export function OpenedChat(arg1, arg2) {
   return window['go']['main']['App']['OpenedChat'](arg1, arg2);
 }
 
+export function OrderReview(arg1, arg2) {
+  return window['go']['main']['App']['OrderReview'](arg1, arg2);
+}
+
 export function PlayNotifySound(arg1) {
   return window['go']['main']['App']['PlayNotifySound'](arg1);
 }

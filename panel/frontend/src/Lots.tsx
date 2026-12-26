@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {api, errMsg} from './api'
 import {useApp} from './ctx'
-import {Confirm, Empty, Field, Modal, SettingRow} from './ui'
+import {Confirm, Empty, Field, Modal, SettingRow, TextArea} from './ui'
 import type {AutoRaise, Lot, LotForm} from './types'
 
 type FieldValue = string | boolean | string[]
@@ -92,7 +92,7 @@ function LotEditor(props: {
             const lbl = f.required ? label + ' *' : label
             switch (f.type) {
               case 'textarea':
-                return <Field key={f.name} label={lbl} error={err}><textarea rows={5} value={v} onChange={e => set(f.name, e.target.value)} /></Field>
+                return <Field key={f.name} label={lbl} error={err}><TextArea rows={5} aria-label={lbl} value={v} onChange={e => set(f.name, e.target.value)} /></Field>
               case 'select':
                 if (f.multiple) {
                   const sel = Array.isArray(values[f.name]) ? (values[f.name] as string[]) : []

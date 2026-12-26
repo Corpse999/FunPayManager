@@ -91,6 +91,8 @@ export function OpenReleasePage():Promise<void>;
 
 export function OpenedChat(arg1:string,arg2:number):Promise<void>;
 
+export function OrderReview(arg1:string,arg2:string):Promise<core.OrderReviewDTO>;
+
 export function PlayNotifySound(arg1:string):Promise<void>;
 
 export function PluginSettings(arg1:string,arg2:string):Promise<Array<plugins.SettingView>>;

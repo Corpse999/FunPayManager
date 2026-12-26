@@ -409,6 +409,8 @@ func (n *notifier) message(c *connector, ev core.EventDTO, seen bool) {
 	title := "Уведомление FunPay"
 	if !m.System {
 		title = "Сообщение от " + orText(cleanNotify(m.Author, maxNotifyTitle), "покупателя")
+	} else if m.Stars > 0 { // проверена в checkReview
+		title = "Отзыв " + strings.Repeat("★", m.Stars) + strings.Repeat("☆", 5-m.Stars) + " (" + strconv.Itoa(m.Stars) + " из 5)"
 	}
 	empty := "Картинка"
 	if m.ImageURL == "" {

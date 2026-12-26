@@ -663,3 +663,25 @@ func TestTelegramTokenHidden(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramReviewStars(t *testing.T) {
+	t.Parallel()
+	const text = "Покупатель yarmiss написал отзыв к заказу #QKVHWUVD."
+	e := newTelegram(t, true, nil)
+	send := func(author string, system bool, stars any) {
+		e.id++
+		e.event("message", map[string]any{"chatId": 77, "messageId": e.id, "text": text, "author": author, "isMine": false, "system": system, "authorId": 0, "stars": stars})
+	}
+	send("FunPay", true, 4)
+	if got := e.want(1)[0]; got.entity("bold") != "Уведомление FunPay" || got.entity("blockquote") != text+"\n★★★★☆ (4 из 5)" {
+		t.Fatalf("%+v", got)
+	}
+	send("FunPay", true, 0) // оценку узнать не удалось
+	if got := e.want(2)[1]; got.entity("blockquote") != text {
+		t.Fatalf("%+v", got)
+	}
+	send("Buyer", false, 5) // текст набрал покупатель
+	if got := e.want(3)[2]; got.entity("blockquote") != text {
+		t.Fatalf("%+v", got)
+	}
+}

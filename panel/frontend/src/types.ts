@@ -121,6 +121,18 @@ export interface Message {
   time: string
   mine: boolean
   system: boolean
+  /** Номер заказа из уведомления FunPay об отзыве */
+  review_order?: string
+  /** Оценка из этого отзыва, 1–5. Приходит только в событиях; нет — узнать её не удалось */
+  stars?: number
+}
+
+export interface OrderReview {
+  exists: boolean
+  stars: number
+  text: string
+  hasReply: boolean
+  lot: string
 }
 
 export interface NotifySettings {

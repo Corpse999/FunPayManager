@@ -435,12 +435,14 @@ fpm.on("message", (ev) => {
   }
   if (!on("messages")) return;
   const who = line(d.author, 64) || "покупателя";
+  const n = d.system === true ? Number(d.stars) : 0; // оценка из отзыва; ноды до 0.2.7 её не присылают
+  const stars = n >= 1 && n <= 5 ? "\n" + "★★★★★☆☆☆☆☆".slice(5 - n, 10 - n) + " (" + n + " из 5)" : "";
   push({
     key: [ev.accountId, d.chatId, d.system === true ? "" : "от " + who].join(":"), minor: true,
     title: d.system === true ? (n) => "Уведомление FunPay" + (n > 1 ? " (" + n + ")" : "")
       : (n) => (n > 1 ? "Сообщения от " + who + " (" + n + ")" : "Сообщение от " + who),
     lines: [accountLine(ev.accountName)],
-    quote: on("hide_text") ? "" : cut(clean(d.text), MAX_QUOTE) || "Картинка или сообщение без текста",
+    quote: on("hide_text") ? "" : (cut(clean(d.text), MAX_QUOTE) || "Картинка или сообщение без текста") + stars,
     buttons: [{ text: "Открыть чат", url: chatURL(d.chatId) }],
   });
 });

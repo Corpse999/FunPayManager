@@ -2,6 +2,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {EventsOn} from '../wailsjs/runtime/runtime'
 import {api, errMsg} from './api'
 import {AppCtx, Ctx, fpBus, pluginUiBus, ToastKind} from './ctx'
+import {starsText} from './ui'
+import {clearReviews, noteReview} from './reviews'
 import {LockScreen} from './Lock'
 import {SettingsView} from './Settings'
 import {WindowBar, WindowControls} from './WindowBar'
@@ -140,11 +142,12 @@ function Main(props: {onLocked: () => void; onIdle: () => void}) {
   useEffect(() => {
     const offs = [
       EventsOn('fp:event', (ev: FpEvent) => {
+        noteReview(ev)
         fpBus.publish(ev)
         const name = accountsRef.current.find(a => a.id === ev.account_id)?.name ?? ''
         const prefix = accountsRef.current.length > 1 && name ? `[${name}] ` : ''
         if (ev.type === 'new_message' && ev.message && !ev.message.mine) {
-          toast('info', `${prefix}${ev.message.author || 'Покупатель'}: ${short(ev.message.text, 80)}`)
+          toast('info', `${prefix}${ev.message.author || 'Покупатель'}: ${short(ev.message.text, 80)}${ev.message.system && ev.message.stars ? ' ' + starsText(ev.message.stars) : ''}`)
         } else if (ev.type === 'new_order') {
           toast('success', `${prefix}Новый заказ. Активных продаж: ${ev.active_sales}`)
         }
@@ -179,7 +182,10 @@ function Main(props: {onLocked: () => void; onIdle: () => void}) {
         pluginUiBus.publish(ev)
       }),
     ]
-    return () => offs.forEach(f => f())
+    return () => {
+      offs.forEach(f => f())
+      clearReviews() // дальше уведомления об изменённых отзывах не слышны
+    }
   }, [toast, reloadChats, reloadTabs, reloadAccounts])
 
   // щелчок по оповещению Windows: цель могла появиться, пока был открыт экран пароля

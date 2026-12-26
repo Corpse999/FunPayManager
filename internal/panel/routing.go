@@ -10,6 +10,7 @@ import (
 
 	"funpay-manager/internal/accounts"
 	"funpay-manager/internal/core"
+	"funpay-manager/internal/funpay"
 	"funpay-manager/internal/nodeapi"
 	"funpay-manager/internal/plugins"
 	"funpay-manager/internal/store"
@@ -374,6 +375,9 @@ func (p *Panel) GetChatHistory(ctx context.Context, accountID string, chatID, be
 	var out []core.MessageDTO
 	err := p.callAccount(ctx, accountID, nodeapi.MChatsHistory,
 		nodeapi.ChatHistoryParams{AccountID: accountID, ChatID: chatID, BeforeID: beforeID}, &out)
+	for i := range out {
+		checkReview(&out[i])
+	}
 	return out, err
 }
 
@@ -395,6 +399,38 @@ func (p *Panel) MarkChatRead(ctx context.Context, accountID string, chatID int64
 func (p *Panel) GetUserStatus(ctx context.Context, accountID string, userID int64) (core.UserStatusDTO, error) {
 	var out core.UserStatusDTO
 	err := p.callAccount(ctx, accountID, nodeapi.MUserStatus, nodeapi.UserStatusParams{AccountID: accountID, UserID: userID}, &out)
+	return out, err
+}
+
+// Пределы текста отзыва: на сайте он до 1000 знаков, а нода может прислать сколько угодно.
+const (
+	maxReviewText = 5000
+	maxReviewLot  = 300
+)
+
+// checkStars: оценка вне 1–5 — неизвестная.
+func checkStars(n int) int {
+	if n < 1 || n > 5 {
+		return 0
+	}
+	return n
+}
+
+// checkReview проверяет то, что нода сообщила об отзыве в сообщении чата.
+func checkReview(m *core.MessageDTO) {
+	m.Stars = checkStars(m.Stars)
+	if !m.System || !funpay.ValidOrderID(m.ReviewOrder) {
+		m.ReviewOrder, m.Stars = "", 0
+	}
+}
+
+// OrderReview — отзыв покупателя к заказу orderID.
+func (p *Panel) OrderReview(ctx context.Context, accountID, orderID string) (core.OrderReviewDTO, error) {
+	var out core.OrderReviewDTO
+	err := p.callAccount(ctx, accountID, nodeapi.MOrdersReview, nodeapi.OrderParams{AccountID: accountID, OrderID: orderID}, &out)
+	out.Stars = checkStars(out.Stars)
+	out.Exists = out.Exists && out.Stars > 0
+	out.Text, out.Lot = truncate(sanitize(out.Text), maxReviewText), truncate(sanitize(out.Lot), maxReviewLot)
 	return out, err
 }
 

@@ -81,6 +81,8 @@ const (
 	MChatsRead    = "chats.read"    // ChatParams → null
 	MUserStatus   = "users.status"  // UserStatusParams → core.UserStatusDTO
 
+	MOrdersReview = "orders.review" // OrderParams → core.OrderReviewDTO
+
 	MLotsList    = "lots.list"     // AccountParams → []core.LotDTO
 	MLotsForm    = "lots.form"     // LotParams → core.LotFormDTO
 	MLotsNewForm = "lots.new_form" // CategoryParams → core.LotFormDTO
@@ -178,6 +180,12 @@ type ChatSendParams struct {
 type UserStatusParams struct {
 	AccountID string `json:"account_id"`
 	UserID    int64  `json:"user_id"`
+}
+
+// OrderParams — заказ FunPay; номер без «#».
+type OrderParams struct {
+	AccountID string `json:"account_id"`
+	OrderID   string `json:"order_id"`
 }
 
 type LotParams struct {

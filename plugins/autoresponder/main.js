@@ -6,7 +6,8 @@
 //      если вы ещё не ответили сами.
 //   2. Команда вызова продавца (например «!продавец»): отвечает покупателю и показывает уведомление.
 //   3. Если вы сами недавно писали в этот чат вручную, молчит (вы ведёте диалог).
-//   4. Собирает один ответ из частей: приветствие нового покупателя, «нет на месте», ответы по правилам.
+//   4. Собирает один ответ из частей: приветствие нового покупателя (а когда вас нет на месте — сообщение об этом
+//      вместо приветствия) и ответы по правилам.
 //
 // Защита от спама: свои и системные сообщения не обрабатываются, одно сообщение не обрабатывается дважды,
 // одинаковые ответы в чате не повторяются, есть лимит автоответов на чат и пауза после ручного ответа.
@@ -80,10 +81,36 @@ function hashId(s) {
   return "k" + (h >>> 0).toString(36);
 }
 
+// Летнее время в Европе: с последнего воскресенья марта до последнего воскресенья октября, 01:00 UTC.
+function euSummer(ms) {
+  var y = new Date(ms).getUTCFullYear();
+  var lastSunday = function (month) { // в марте и октябре 31 день
+    var d = new Date(Date.UTC(y, month, 31, 1));
+    return d.getTime() - d.getUTCDay() * DAY;
+  };
+  return ms >= lastSunday(2) && ms < lastSunday(9);
+}
+
+// Дата в часовом поясе из настроек; читать её нужно через getUTC*. Базы поясов на сервере нет, поэтому пояс задан
+// смещением в часах, «eu» — с переходом на летнее время. Любое другое значение — время сервера.
+function zoned(ms) {
+  var m = /^([+-]\d{1,2})(eu)?$/.exec(str("timezone"));
+  var min = m ? Number(m[1]) * 60 + (m[2] && euSummer(ms) ? 60 : 0) : -new Date(ms).getTimezoneOffset();
+  return new Date(ms + min * 60 * 1000);
+}
+
+function two(n) {
+  return (n < 10 ? "0" : "") + n;
+}
+
+function fmtClock(ms) {
+  var d = zoned(ms);
+  return two(d.getUTCHours()) + ":" + two(d.getUTCMinutes());
+}
+
 function fmtTime(ms) {
-  var d = new Date(ms);
-  var p = function (n) { return (n < 10 ? "0" : "") + n; };
-  return p(d.getDate()) + "." + p(d.getMonth() + 1) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  var d = zoned(ms);
+  return two(d.getUTCDate()) + "." + two(d.getUTCMonth() + 1) + " " + fmtClock(ms);
 }
 
 function isWordChar(ch) {
@@ -395,8 +422,8 @@ function isAway(now) {
   var from = parts.length === 2 ? parseHM(parts[0]) : -1;
   var to = parts.length === 2 ? parseHM(parts[1]) : -1;
   if (from < 0 || to < 0 || from === to) return false; // некорректный интервал: считаем, что на месте
-  var d = new Date(now);
-  var cur = d.getHours() * 60 + d.getMinutes();
+  var d = zoned(now);
+  var cur = d.getUTCHours() * 60 + d.getUTCMinutes();
   var inside = from < to ? cur >= from && cur < to : cur >= from || cur < to; // поддержка «22:00-06:00»
   return !inside;
 }
@@ -416,14 +443,16 @@ function plan(text, author, st, now, opts) {
   }
   if (!opts.test && opts.manual) return { parts: [], reason: "вы недавно писали в этот чат" };
 
-  if (bool("greet_enabled") && str("greet_text") && (opts.test || opts.canGreet)) {
+  var away = isAway(now);
+  // в нерабочее время вместо приветствия уходит сообщение об отсутствии: «отвечу в ближайшее время» было бы неправдой
+  if (!away && bool("greet_enabled") && str("greet_text") && (opts.test || opts.canGreet)) {
     var days = num("greet_days", 14, 0, 3650);
     if (opts.test || !st.a || now - st.a > days * DAY) {
       parts.push({ kind: "greet", text: fill(str("greet_text"), vars) });
     }
   }
 
-  if (str("away_text") && isAway(now)) {
+  if (away && str("away_text")) {
     var awayCd = num("away_cooldown_h", 6, 0, 720) * 3600 * 1000;
     if (opts.test || !st.w || now - st.w >= awayCd) {
       parts.push({ kind: "away", text: fill(str("away_text"), vars) });
@@ -985,6 +1014,7 @@ fpm.ui.registerTab({
     });
     var status = bool("enabled") ? "Включён" : "Выключен в настройках";
     if (bool("enabled") && isAway(Date.now())) status += ", сейчас режим «нет на месте»";
+    if (str("away_mode") === "schedule") status += ". Рабочие часы: " + str("work_hours") + ", по часам плагина сейчас " + fmtClock(Date.now());
 
     var children = [
       { type: "heading", text: "Автоответчик" },
