@@ -419,7 +419,7 @@ func TestSSEFromCoreEmit(t *testing.T) {
 
 func TestSSESlowSubscriberDropped(t *testing.T) {
 	h := NewHub()
-	s := h.subscribe()
+	s, _ := h.subscribe("")
 	for i := 0; i < subBuffer+5; i++ {
 		h.Emit(nodeapi.EventFP, i)
 	}
@@ -457,11 +457,11 @@ func TestSSEClosedOnShutdown(t *testing.T) {
 func TestSSESubscriberLimit(t *testing.T) {
 	h := NewHub()
 	for i := 0; i < maxSubscribers; i++ {
-		if h.subscribe() == nil {
+		if s, _ := h.subscribe(""); s == nil {
 			t.Fatal("подписчик отвергнут раньше предела")
 		}
 	}
-	if h.subscribe() != nil {
+	if s, _ := h.subscribe(""); s != nil {
 		t.Fatal("предел подписчиков не действует")
 	}
 }

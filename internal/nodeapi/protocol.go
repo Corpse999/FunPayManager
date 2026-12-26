@@ -13,7 +13,10 @@ import (
 //	                  ошибки протокола (неизвестный метод, плохой JSON, слишком большое тело) —
 //	                  HTTP 4xx с CallResponse{error}.
 //	GET  PathEvents → поток Server-Sent Events: "event: <имя>\ndata: <json>\n\n";
-//	                  раз в HeartbeatSeconds — комментарий ": ping\n\n".
+//	                  раз в HeartbeatSeconds — комментарий ": ping\n\n". У событий, о которых панель оповещает, есть
+//	                  строка "id: <номер>"; с заголовком Last-Event-ID нода сначала досылает события после этого номера
+//	                  (не старше 10 минут). Номер может прийти и без события. Длинные тексты в таких событиях обрезаны,
+//	                  полные — в MChatsHistory.
 const (
 	ProtocolVersion = 1
 	DefaultPort     = 7443

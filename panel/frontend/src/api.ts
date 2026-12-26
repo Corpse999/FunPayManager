@@ -16,6 +16,9 @@ const c = <T,>(p: Promise<unknown>) => p as Promise<T>
 // Список: нода может прислать null вместо пустого массива, интерфейс от этого падать не должен.
 const list = <T,>(p: Promise<unknown>) => p.then(v => (Array.isArray(v) ? v as T[] : []))
 
+// Вызовы Go выполняются параллельно и могут обогнать друг друга, а «чат закрыт» не должно прийти раньше «чат открыт».
+let openedChat: Promise<unknown> = Promise.resolve()
+
 export const api = {
   vaultExists: () => App.VaultExists(),
   isUnlocked: () => App.IsUnlocked(),
@@ -26,6 +29,11 @@ export const api = {
 
   /** Пользователь что-то сделал в окне; false — панель закрыта экраном пароля. */
   activity: () => App.Activity(),
+
+  /** Какой чат сейчас на экране (пустой аккаунт — никакой): о сообщениях в нём Windows не оповещает. */
+  openedChat: (accountId: string, chatId: number) => {
+    openedChat = openedChat.then(() => App.OpenedChat(accountId, chatId)).catch(() => undefined)
+  },
 
   getSettings: () => c<PanelSettings>(App.GetSettings()),
   setSettings: (s: PanelSettings) => App.SetSettings(s as never),

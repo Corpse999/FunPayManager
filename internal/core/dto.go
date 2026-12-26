@@ -75,6 +75,7 @@ type EventDTO struct {
 	Message         *MessageDTO `json:"message,omitempty"`
 	ActiveSales     int         `json:"active_sales"`
 	ActivePurchases int         `json:"active_purchases"`
+	Missed          bool        `json:"missed,omitempty"` // new_message: в чате уже есть более новое сообщение
 }
 
 type LotDTO struct {

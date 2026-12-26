@@ -121,7 +121,8 @@ type fakeNode struct {
 	loseOnce string // метод, ответ на который теряется один раз (после выполнения)
 	infoID   string
 	protocol int
-	streams  int // сколько раз панель открывала поток событий
+	streams  int      // сколько раз панель открывала поток событий
+	lastIDs  []string // Last-Event-ID каждого открытия
 
 	events chan []byte
 	stop   chan struct{}
@@ -243,6 +244,7 @@ func (n *fakeNode) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	n.mu.Lock()
 	n.streams++
+	n.lastIDs = append(n.lastIDs, r.Header.Get("Last-Event-ID"))
 	n.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)

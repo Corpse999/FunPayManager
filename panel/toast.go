@@ -39,7 +39,6 @@ type toaster struct {
 	ctx     context.Context
 	comErr  error
 	ready   bool
-	sent    bool
 	err     error // последняя ошибка подготовки или показа
 }
 
@@ -108,12 +107,12 @@ func (t *toaster) show(n panel.Notification) {
 		return
 	}
 	t.err = wintoast.Push(toastAppID(), xml)
-	if t.err != nil && !t.sent {
+	if t.err != nil {
 		// Первый показ библиотека проваливает, если COM в потоке уже инициализирован (S_FALSE она считает ошибкой),
-		// а без него не проходит регистрация в prepare. Второй раз COM она не инициализирует.
+		// а без него не проходит регистрация в prepare. Второй раз COM она не инициализирует. Поздние сбои тоже
+		// стоят повтора: при ошибке Windows оповещение не показала.
 		t.err = wintoast.Push(toastAppID(), xml)
 	}
-	t.sent = true
 }
 
 // toastXML собирает оповещение так же, как SendNotification в Wails, но со своим звуком: там его задать нельзя.

@@ -159,6 +159,8 @@ export interface FpEvent {
   message?: Message
   active_sales: number
   active_purchases: number
+  /** new_message: в чате уже есть более новое сообщение. Событие о нём обычно идёт следом, но не всегда */
+  missed?: boolean
 }
 
 export interface Lot {

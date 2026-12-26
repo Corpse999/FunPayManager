@@ -508,6 +508,11 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
     }
   }, [accountId, partnerId, showStatus])
 
+  useEffect(() => {
+    api.openedChat(accountId, chat.id)
+    return () => api.openedChat('', 0)
+  }, [accountId, chat.id])
+
   const unreadRef = useRef(chat.unread)
   unreadRef.current = chat.unread
 
@@ -521,18 +526,27 @@ function ChatPane(props: {accountId: string; chat: Chat}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadLatest])
 
-  useEffect(
-    () =>
-      fpBus.subscribe(ev => {
-        if (ev.account_id !== accountId || ev.chat_id !== chat.id) return
-        if (ev.type === 'new_message' || ev.type === 'chats_changed') {
-          loadLatest()
-          if (ev.type === 'new_message' && ev.message && !ev.message.mine) markRead()
-          else if (ev.type === 'chats_changed' && unreadRef.current) markRead()
-        }
-      }),
-    [accountId, chat.id, loadLatest, markRead],
-  )
+  useEffect(() => {
+    let timer: number | undefined
+    const off = fpBus.subscribe(ev => {
+      if (ev.account_id !== accountId || ev.chat_id !== chat.id) return
+      if (ev.type === 'new_message' && ev.missed) { // таких бывает много подряд: чат перечитывается один раз
+        timer ??= window.setTimeout(() => { timer = undefined; loadLatest(); markRead() }, 1000)
+        return
+      }
+      if (ev.type === 'new_message' || ev.type === 'chats_changed') {
+        window.clearTimeout(timer)
+        timer = undefined
+        loadLatest()
+        if (ev.type === 'new_message' && ev.message && !ev.message.mine) markRead()
+        else if (ev.type === 'chats_changed' && unreadRef.current) markRead()
+      }
+    })
+    return () => {
+      off()
+      window.clearTimeout(timer)
+    }
+  }, [accountId, chat.id, loadLatest, markRead])
 
   useLayoutEffect(() => {
     const el = box.current

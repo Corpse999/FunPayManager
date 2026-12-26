@@ -136,6 +136,9 @@ func (a *App) PlayNotifySound(name string) error {
 	return winui.PlaySound(event)
 }
 
+// OpenedChat — какой чат сейчас открыт в окне; пустой аккаунт — никакой. О сообщениях в нём оповещать не нужно.
+func (a *App) OpenedChat(accountID string, chatID int64) { a.panel.OpenedChat(accountID, chatID) }
+
 // TakeNotifyTarget — что открыть после щелчка по оповещению; nil — ничего.
 func (a *App) TakeNotifyTarget() (*panel.NotifyTarget, error) { return a.panel.TakeNotifyTarget() }
 

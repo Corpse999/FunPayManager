@@ -174,7 +174,7 @@ function NotifyPrefs({value, change}: SettingsProps) {
     <>
       <SettingRow as="label" title="Оповещения Windows"
         hint={problem ? <span className="danger-text">{problem}</span>
-          : 'Приходят, когда окно панели свёрнуто или неактивно. На экране пароля текст и имена скрыты.'}>
+          : 'Приходят, даже если окно панели активно. Не приходят сообщения из чата, который открыт у вас на экране. При автоблокировке текст и имена скрыты, а после кнопки «Заблокировать» оповещений нет до ввода пароля.'}>
         <input type="checkbox" role="switch" className="switch" disabled={!value} checked={enabled} onChange={e => toggle('enabled', e.target.checked)} />
       </SettingRow>
       {NOTIFY_KINDS.map(k => (

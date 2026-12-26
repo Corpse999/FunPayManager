@@ -110,9 +110,6 @@ func (ne *notifyEnv) setNotify(f func(*NotifySettings)) {
 func TestNotifyMessage(t *testing.T) {
 	ne := newNotifyEnv(t)
 	ne.message(core.MessageDTO{ID: 1, Author: "Seller", Text: "моё", Mine: true})
-	ne.active.Store(true)
-	ne.message(core.MessageDTO{ID: 2, Author: "Buyer", Text: "окно открыто"})
-	ne.active.Store(false)
 	ne.message(core.MessageDTO{ID: 3, Author: "Buyer", Text: "Привет\nкак дела"})
 	ne.message(core.MessageDTO{ID: 4, Author: "Buyer", ImageURL: "https://sfunpay.com/a.jpg"})
 	got := ne.expect(2, "сообщения")
@@ -173,15 +170,76 @@ func TestNotifyOrderFallback(t *testing.T) {
 	}
 }
 
-// Заказ, показанный внутри активного окна, не повторяется, если окно свернули до прихода второго события.
-func TestNotifyOrderSeenInWindow(t *testing.T) {
+// Оповещение приходит всегда. Исключение одно: чат с этим покупателем открыт в активном окне.
+func TestNotifyOnlyOpenChatIsSilent(t *testing.T) {
+	msg := core.MessageDTO{ID: 2, Author: "Buyer", Text: "Привет"}
+	for name, c := range map[string]struct {
+		acc    string
+		chat   int64
+		active bool
+		want   int
+	}{
+		"окно активно, чат не открыт":                         {"", 0, true, 1},
+		"окно активно, открыт другой чат":                     {"a1", 78, true, 1},
+		"окно активно, чат того же номера у другого аккаунта": {"a2", 77, true, 1},
+		"чат открыт, окно неактивно":                          {"a1", 77, false, 1},
+		"чат открыт в активном окне":                          {"a1", 77, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ne := newNotifyEnv(t, "a1", "a2")
+			ne.active.Store(c.active)
+			ne.p.OpenedChat(c.acc, c.chat)
+			ne.message(msg)
+			if got := ne.shown(); len(got) != c.want {
+				t.Fatalf("оповещений %d, нужно %d: %+v", len(got), c.want, got)
+			}
+			ne.p.OpenedChat("", 0) // чат закрыли
+			ne.message(msg)
+			if got := ne.shown(); len(got) != c.want+1 {
+				t.Fatalf("после закрытия чата оповещений %d, нужно %d", len(got), c.want+1)
+			}
+		})
+	}
+}
+
+// Заказы, сбои и оповещения плагинов приходят и при активном окне.
+func TestNotifyOtherKindsInActiveWindow(t *testing.T) {
+	ne := newNotifyEnv(t)
+	ne.setNotify(func(n *NotifySettings) { n.Plugins = true })
+	ne.active.Store(true)
+	ne.p.OpenedChat("a1", 78)
+	ne.counter()
+	ne.expect(1, "заказ по счётчику")
+	ne.status(core.StateUnauthorized, "ключ")
+	ne.event(nodeapi.EventPluginUI, map[string]any{"plugin_id": "plug", "kind": "notify", "text": "x"})
+	ne.expect(3, "сбой и плагин")
+	ne.n.kill()
+	ne.ev.waitFor(t, "сервер недоступен", isServerStatus(ne.n.id, StateOffline))
+	ne.expect(4, "сервер недоступен")
+}
+
+// Оплату в открытом чате видно на экране; рост счётчика о ней не напоминает.
+func TestNotifyOrderInOpenChat(t *testing.T) {
 	ne := newNotifyEnv(t)
 	ne.active.Store(true)
+	ne.p.OpenedChat("a1", 77)
 	ne.counter()
-	ne.active.Store(false)
-	ne.expect(0, "счётчик увиден в окне")
 	ne.paid()
-	ne.expect(0, "сообщение о виденном заказе")
+	ne.expect(0, "заказ в открытом чате")
+	ne.p.OpenedChat("a1", 78)
+	ne.counter()
+	ne.paid()
+	ne.expect(1, "заказ в другом чате")
+}
+
+// Сообщение, после которого в чате уже есть более новое, тоже приходит оповещением.
+func TestNotifyMissedMessage(t *testing.T) {
+	ne := newNotifyEnv(t)
+	ne.event(nodeapi.EventFP, core.EventDTO{AccountID: "a1", Type: "new_message", ChatID: 77, Missed: true, Message: &core.MessageDTO{ID: 1, Author: "Buyer", Text: "вопрос"}})
+	ne.message(core.MessageDTO{ID: 2, Author: "Seller", Text: "автоответ", Mine: true})
+	if got := ne.expect(1, "сообщение до автоответа"); got[0].Body != "вопрос" {
+		t.Fatalf("%+v", got)
+	}
 }
 
 func TestNotifyFakePaidText(t *testing.T) {
@@ -356,6 +414,203 @@ func TestNotifyRateLimitPerKind(t *testing.T) {
 	}
 }
 
+// Сообщения сверх лимита не пропадают: они приходят одним оповещением, когда появится место.
+func TestNotifyOverLimitIsDelayed(t *testing.T) {
+	ne := newNotifyEnv(t)
+	n := ne.p.current().notify
+	for i := 1; i <= 40; i++ {
+		ne.message(core.MessageDTO{ID: int64(i), Author: "Buyer", Text: fmt.Sprint("№", i)})
+	}
+	held := func() (string, *heldNotice) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for k, h := range n.held {
+			return k, h
+		}
+		return "", nil
+	}
+	key, h := held()
+	if h == nil || h.count != 40-notifyBurst {
+		t.Fatalf("отложено: %+v", h)
+	}
+	n.release(key, h) // места ещё нет
+	if got := len(ne.shown()); got != notifyBurst {
+		t.Fatalf("лимит не действует: показано %d", got)
+	}
+	n.mu.Lock()
+	for _, b := range n.buckets {
+		b.last = b.last.Add(-notifyEvery)
+	}
+	n.mu.Unlock()
+	n.release(key, h)
+	got := ne.shown()
+	last := got[len(got)-1]
+	if len(got) != notifyBurst+1 || last.Title != "Сообщение от Buyer" || !strings.Contains(last.Body, "№40") || !strings.Contains(last.Body, "29") {
+		t.Fatalf("показано %d, последнее %+v", len(got), last)
+	}
+	n.release(key, h) // второй раз не показывается
+	if _, h := held(); h != nil || len(ne.shown()) != len(got) {
+		t.Fatal("отложенное показано дважды")
+	}
+	ne.message(core.MessageDTO{ID: 41, Author: "Buyer", Text: "ещё"})
+	ne.p.Lock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.held) != 0 {
+		t.Fatal("после завершения сессии остались отложенные оповещения")
+	}
+}
+
+// Отложенное о чате, который успели открыть, не показывается; собранное из разных чатов показывается всегда.
+func TestNotifyHeldInOpenChat(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		ne := newNotifyEnv(t)
+		n := ne.p.current().notify
+		for i := 1; i <= notifyBurst+1; i++ {
+			ne.message(core.MessageDTO{ID: int64(i), Author: "Buyer", Text: "x"})
+		}
+		ne.active.Store(true)
+		ne.p.OpenedChat("a1", 77)
+		n.mu.Lock()
+		held := map[string]*heldNotice{}
+		for k, h := range n.held {
+			h.mixed, held[k] = mixed, h
+		}
+		for _, b := range n.buckets {
+			b.used = 0
+		}
+		n.mu.Unlock()
+		for k, h := range held {
+			n.release(k, h)
+		}
+		want := notifyBurst
+		if mixed {
+			want++
+		}
+		if got := len(ne.shown()); len(held) != 1 || got != want {
+			t.Fatalf("mixed=%v: отложено %d, показано %d, нужно %d", mixed, len(held), got, want)
+		}
+	}
+}
+
+// Число отложенных ограничено: чаты может придумывать нода.
+func TestNotifyHeldIsBounded(t *testing.T) {
+	ne := newNotifyEnv(t)
+	s := ne.p.current()
+	n, c := s.notify, s.conn(ne.n.id)
+	huge := strings.Repeat("я", 100_000)
+	for i := int64(0); i < 2000; i++ {
+		n.event(c, core.EventDTO{AccountID: "a1", Type: "new_message", ChatID: i, Message: &core.MessageDTO{Author: huge, Text: paidText + huge, System: i%2 == 0}}, false)
+	}
+	n.mu.Lock()
+	size := 0
+	for k, h := range n.held {
+		size += len(h.title) + len(h.body)
+		if strings.HasPrefix(k, "account|") && !h.mixed {
+			t.Errorf("%s: собрано из разных чатов, но не отмечено", k)
+		}
+	}
+	held := len(n.held)
+	n.mu.Unlock()
+	if held == 0 || held > maxNotifyHeld || size > maxNotifyHeld*1000 {
+		t.Fatalf("отложено %d, байт %d", held, size)
+	}
+	ne.n.setAccounts("a2")
+	if _, err := ne.p.ListAccounts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	held = len(n.held)
+	n.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("остались отложенные оповещения удалённого аккаунта: %d", held)
+	}
+	before := len(ne.shown())
+	for i := int64(0); i < 2000; i++ { // у каждого сообщения свой аккаунт
+		n.event(c, core.EventDTO{AccountID: fmt.Sprint("x", i), Type: "new_message", ChatID: i, Message: &core.MessageDTO{Author: "x", Text: "x"}}, false)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	total := len(ne.shown()) - before
+	for _, h := range n.held {
+		total += h.count
+	}
+	if all := n.held["all|0|"+ne.n.id]; len(n.held) != maxNotifyHeld+1 || total != 2000 || all == nil || all.target != (NotifyTarget{View: "chats"}) {
+		t.Fatalf("с разных аккаунтов отложено %d, учтено сообщений %d, общее %+v", len(n.held), total, all)
+	}
+}
+
+// refill освобождает место в лимитах для одного оповещения.
+func refill(n *notifier) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, b := range n.buckets {
+		b.last = b.last.Add(-notifyEvery)
+	}
+}
+
+// Отложенное показывается само, как только в лимите появилось место.
+func TestNotifyHeldByTimer(t *testing.T) {
+	ne := newNotifyEnv(t)
+	ne.p.cfg.HoldWait = 50 * time.Millisecond
+	for i := 1; i <= notifyBurst+3; i++ {
+		ne.message(core.MessageDTO{ID: int64(i), Author: "Buyer", Text: "x"})
+	}
+	time.Sleep(300 * time.Millisecond) // срок вышел несколько раз, но места ещё нет
+	if got := len(ne.shown()); got != notifyBurst {
+		t.Fatalf("показано %d, нужно %d", got, notifyBurst)
+	}
+	refill(ne.p.current().notify)
+	for end := time.Now().Add(5 * time.Second); len(ne.shown()) == notifyBurst && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := ne.shown(); len(got) != notifyBurst+1 || got[notifyBurst].Body != "x (и ещё 2)" {
+		t.Fatalf("показано %d: %+v", len(got), got[len(got)-1])
+	}
+}
+
+// Место появилось, и пришло новое сообщение: отложенные учитываются в его оповещении.
+func TestNotifyHeldCountedInNext(t *testing.T) {
+	ne := newNotifyEnv(t)
+	for i := 1; i <= notifyBurst+3; i++ {
+		ne.message(core.MessageDTO{ID: int64(i), Author: "Buyer", Text: "x"})
+	}
+	refill(ne.p.current().notify)
+	ne.message(core.MessageDTO{ID: 50, Author: "Buyer", Text: "новое"})
+	if got := ne.shown(); len(got) != notifyBurst+1 || got[notifyBurst].Body != "новое (и ещё 3)" {
+		t.Fatalf("показано %d: %+v", len(got), got[len(got)-1])
+	}
+}
+
+// Лимит заказов общий на аккаунт: открытый чат одного заказа не должен скрыть остальные.
+func TestNotifyHeldOrdersFromSeveralChats(t *testing.T) {
+	ne := newNotifyEnv(t)
+	n := ne.p.current().notify
+	paid := func(chat int64) {
+		ne.event(nodeapi.EventFP, core.EventDTO{AccountID: "a1", Type: "new_message", ChatID: chat, Message: &core.MessageDTO{Author: "FunPay", Text: paidText, System: true}})
+	}
+	for i := int64(0); i < notifyBurst; i++ {
+		paid(100 + i)
+	}
+	paid(777)
+	paid(888)
+	ne.active.Store(true)
+	ne.p.OpenedChat("a1", 888)
+	refill(n)
+	n.mu.Lock()
+	held := map[string]*heldNotice{}
+	for k, h := range n.held {
+		held[k] = h
+	}
+	n.mu.Unlock()
+	for k, h := range held {
+		n.release(k, h)
+	}
+	if got := ne.shown(); len(held) != 1 || len(got) != notifyBurst+1 || !strings.Contains(got[notifyBurst].Body, "(и ещё 1)") {
+		t.Fatalf("отложено %d, показано %d", len(held), len(got))
+	}
+}
+
 // Один собеседник или одна нода не должны вытеснять оповещения остальных.
 func TestNotifyFloodDoesNotHideOthers(t *testing.T) {
 	ne := newNotifyEnv(t)
@@ -387,6 +642,69 @@ func TestNotifyFloodDoesNotHideOthers(t *testing.T) {
 	}
 	if got := len(ne.shown()) - before; got != 30 {
 		t.Errorf("с одной ноды показано %d, нужно 30", got)
+	}
+}
+
+// Поток с одной ноды не занимает места отложенных оповещений другой.
+func TestNotifyHeldPerServer(t *testing.T) {
+	ne := newNotifyEnv(t)
+	other := ne.addNode("srv2")
+	other.setAccounts("b1")
+	ne.waitOnline(other)
+	n, s := ne.p.current().notify, ne.p.current()
+	msg := func(node *fakeNode, acc string, chat int64, text string) {
+		n.event(s.conn(node.id), core.EventDTO{AccountID: acc, Type: "new_message", ChatID: chat, Message: &core.MessageDTO{Author: "Buyer", Text: text}}, false)
+	}
+	for i := int64(0); i < 1000; i++ {
+		msg(other, fmt.Sprint("x", i), i, "спам")
+	}
+	for i := 0; i <= notifyBurst; i++ {
+		msg(ne.n, "a1", 77, "вопрос")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, h := range n.held {
+		if h.src.server == ne.n.id && h.count == 1 && h.title == "Сообщение от Buyer · acc-a1" && h.body == "вопрос" {
+			return
+		}
+	}
+	t.Fatal("сообщение с другой ноды не отложено или слито с чужими")
+}
+
+// Общее оповещение аккаунта не ждёт лимита того, кто написал последним: иначе он глушил бы остальных.
+func TestNotifyHeldCommonHasOwnLimit(t *testing.T) {
+	ne := newNotifyEnv(t)
+	n, s := ne.p.current().notify, ne.p.current()
+	msg := func(chat int64) {
+		n.event(s.conn(ne.n.id), core.EventDTO{AccountID: "a1", Type: "new_message", ChatID: chat, Message: &core.MessageDTO{Author: "Buyer", Text: "x"}}, false)
+	}
+	for i := int64(0); i < serverBurst+maxNotifyHeld/2; i++ { // своих мест больше нет
+		msg(1000 + i)
+	}
+	n.mu.Lock()
+	for _, b := range n.buckets {
+		b.used = 0
+	}
+	n.mu.Unlock()
+	for i := 0; i < notifyBurst+5; i++ {
+		msg(77)
+	}
+	before := len(ne.shown())
+	n.mu.Lock()
+	var key string
+	for k, h := range n.held {
+		if h.count == 5 {
+			key = k
+		}
+	}
+	h := n.held[key]
+	n.mu.Unlock()
+	if h == nil {
+		t.Fatal("общего оповещения нет")
+	}
+	n.release(key, h)
+	if got := ne.shown(); len(got) != before+1 || !strings.Contains(got[before].Body, "(и ещё 4)") {
+		t.Fatalf("общее оповещение не показано: было %d, стало %d", before, len(got))
 	}
 }
 

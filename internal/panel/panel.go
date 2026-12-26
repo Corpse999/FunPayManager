@@ -40,10 +40,11 @@ type Config struct {
 	IdleCheck    time.Duration // как часто проверять срок автоблокировки; по умолчанию 1 с
 	OrderWait    time.Duration // сколько рост счётчика продаж ждёт сообщение об оплате; по умолчанию 10 с
 	FailureWait  time.Duration // сбой короче этого срока не показывается; по умолчанию 30 с
+	HoldWait     time.Duration // как часто отложенное оповещение проверяет, есть ли место в лимите; по умолчанию 6 с
 
 	// Notify показывает оповещение Windows; не должна блокировать. nil — оповещений нет.
 	Notify func(Notification)
-	// WindowActive — активно ли окно панели (тогда событие видно и без оповещения).
+	// WindowActive — активно ли окно панели: сообщение в открытом чате тогда видно и без оповещения.
 	WindowActive func() bool
 
 	clock func() instant // часы (в тестах подменяются)
@@ -111,6 +112,9 @@ func New(cfg Config) (*Panel, error) {
 	}
 	if cfg.FailureWait <= 0 {
 		cfg.FailureWait = 30 * time.Second
+	}
+	if cfg.HoldWait <= 0 {
+		cfg.HoldWait = notifyEvery
 	}
 	if cfg.clock == nil {
 		cfg.clock = realClock
@@ -205,7 +209,7 @@ func (p *Panel) start(v *vault.Vault) error {
 	s.notify = newNotifier(p, s)
 	s.smu.Lock()
 	for _, r := range recs {
-		s.conns[r.ID] = p.newConnector(s, r)
+		s.conns[r.ID] = p.newConnector(s, r, nil)
 	}
 	s.smu.Unlock()
 	p.mu.Lock()
@@ -409,7 +413,7 @@ func (p *Panel) AddServer(name, address string) (ServerSecret, error) {
 		s.records = old
 		return ServerSecret{}, wrapErr(err)
 	}
-	c := p.newConnector(s, rec)
+	c := p.newConnector(s, rec, nil)
 	s.conns[rec.ID] = c
 	return secretFor(c.info(), rec), nil
 }
@@ -461,11 +465,10 @@ func (p *Panel) UpdateServer(id, name, address string) (ServerInfo, error) {
 	}
 	var stopped *connector
 	if addrChanged {
-		stopped = s.conns[id]
-		if stopped != nil {
+		if stopped = s.conns[id]; stopped != nil {
 			stopped.cancel()
 		}
-		s.conns[id] = p.newConnector(s, recs[i])
+		s.conns[id] = p.newConnector(s, recs[i], stopped)
 	} else if c := s.conns[id]; c != nil {
 		c.rename(name)
 	}

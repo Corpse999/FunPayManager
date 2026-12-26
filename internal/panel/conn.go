@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ type connector struct {
 	lastSeen    int64
 	accs        []accounts.Public
 	lastRefresh time.Time
+	lastEvent   string // номер последнего полученного события
 
 	refreshing atomic.Bool
 	resyncing  atomic.Bool    // запланирована пересинхронизация статусов после отброшенных событий
@@ -78,7 +80,8 @@ type connector struct {
 	rlLast   time.Time
 }
 
-func (p *Panel) newConnector(s *session, r serverRecord) *connector {
+// newConnector подключает сервер. prev — остановленное подключение к нему по прежнему адресу или nil.
+func (p *Panel) newConnector(s *session, r serverRecord, prev *connector) *connector {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &connector{p: p, s: s, id: r.ID, rec: r, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		name: r.Name, state: StateConnecting, base: "https://" + r.Address,
@@ -110,7 +113,7 @@ func (p *Panel) newConnector(s *session, r serverRecord) *connector {
 	evTr.ResponseHeaderTimeout = dialTimeout
 	c.evClient = &http.Client{Transport: evTr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	go c.run(evTr)
+	go c.run(evTr, prev)
 	return c
 }
 
@@ -143,6 +146,12 @@ func (c *connector) rename(name string) {
 	info := c.infoLocked()
 	c.mu.Unlock()
 	c.publish("server:status", info)
+}
+
+func (c *connector) lastEventID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastEvent
 }
 
 func (c *connector) touch() {
@@ -196,11 +205,18 @@ func (c *connector) isOnline() bool {
 }
 
 // run — цикл «подключиться → читать события → при обрыве подождать и повторить».
-func (c *connector) run(evTr *http.Transport) {
+func (c *connector) run(evTr *http.Transport, prev *connector) {
 	defer close(c.done)
 	defer c.bg.Wait()
 	defer c.tr.CloseIdleConnections()
 	defer evTr.CloseIdleConnections()
+	if prev != nil {
+		prev.wait() // оно ещё могло показывать событие: пока номер не записан, нода прислала бы его снова
+		last := prev.lastEventID()
+		c.mu.Lock()
+		c.lastEvent = last
+		c.mu.Unlock()
+	}
 	delay := c.p.cfg.ReconnectMin
 	for c.ctx.Err() == nil {
 		wasOnline, err := c.session()
@@ -298,6 +314,9 @@ func (c *connector) session() (wasOnline bool, err error) {
 		return false, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	if last := c.lastEventID(); last != "" { // нода дошлёт то, что пришло за время обрыва
+		req.Header.Set("Last-Event-ID", last)
+	}
 	resp, err := c.evClient.Do(req)
 	if err != nil {
 		return false, err
@@ -528,6 +547,9 @@ func sanitize(s string) string {
 // minRefreshGap — минимальный интервал между перечитываниями списка по неизвестному аккаунту из события.
 var minRefreshGap = 3 * time.Second
 
+// eventIDRe — номер события: он возвращается ноде в заголовке запроса.
+var eventIDRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
 var errLineTooLong = errors.New("строка потока событий слишком длинная")
 
 // readLine читает строку, не накапливая больше maxSSELine байт.
@@ -552,7 +574,7 @@ func readLine(r *bufio.Reader) (string, error) {
 
 func (c *connector) readEvents(ctx context.Context, body io.Reader, activity func()) error {
 	r := bufio.NewReaderSize(body, 32<<10)
-	var name string
+	var name, id string
 	var data []byte
 	for {
 		line, err := readLine(r)
@@ -566,9 +588,20 @@ func (c *connector) readEvents(ctx context.Context, body io.Reader, activity fun
 		switch {
 		case line == "":
 			if name != "" && len(data) > 0 {
-				c.dispatch(name, data)
+				if id == "" {
+					c.dispatch(name, data)
+				} else if err := c.waitEvent(ctx); err != nil {
+					return err
+				} else {
+					c.deliver(name, data)
+				}
 			}
-			name, data = "", nil
+			if id != "" {
+				c.mu.Lock()
+				c.lastEvent = id
+				c.mu.Unlock()
+			}
+			name, id, data = "", "", nil
 		case line[0] == ':':
 		default:
 			field, val, _ := strings.Cut(line, ":")
@@ -576,6 +609,10 @@ func (c *connector) readEvents(ctx context.Context, body io.Reader, activity fun
 			switch field {
 			case "event":
 				name = val
+			case "id":
+				if eventIDRe.MatchString(val) {
+					id = val
+				}
 			case "data":
 				if len(data)+len(val)+1 > maxSSELine {
 					return errLineTooLong
@@ -589,7 +626,8 @@ func (c *connector) readEvents(ctx context.Context, body io.Reader, activity fun
 	}
 }
 
-// Ограничение частоты событий от ноды (token bucket): лишние отбрасываются.
+// Ограничение частоты событий от ноды (token bucket): лишние отбрасываются, а те, о которых надо оповестить
+// (они с номером), ждут: пока они ждут, поток не читается.
 const (
 	eventRate  = 50.0  // событий в секунду
 	eventBurst = 100.0 // запас
@@ -609,6 +647,18 @@ func (c *connector) allowEvent() bool {
 	}
 	c.rlTokens--
 	return true
+}
+
+// waitEvent ждёт места в лимите; ошибка — поток закрыли раньше.
+func (c *connector) waitEvent(ctx context.Context) error {
+	for !c.allowEvent() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second / eventRate):
+		}
+	}
+	return nil
 }
 
 // statusResyncDelay — пауза перед перечитыванием статусов после всплеска событий.
@@ -643,6 +693,10 @@ func (c *connector) dispatch(name string, data []byte) {
 		}
 		return
 	}
+	c.deliver(name, data)
+}
+
+func (c *connector) deliver(name string, data []byte) {
 	if len(bytes.TrimSpace(data)) == 0 || bytes.TrimSpace(data)[0] != '{' {
 		return // ожидается JSON-объект
 	}

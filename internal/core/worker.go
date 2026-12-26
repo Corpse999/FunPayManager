@@ -341,8 +341,8 @@ func (w *worker) handleEvent(ctx context.Context, cl *funpay.Client, ev funpay.E
 			return
 		}
 		dto := toMessageDTO(m)
-		if !ev.Missed { // панель на каждое событие перечитывает чат: хватает события о последнем сообщении
-			c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto})
+		if !ev.Missed || !m.Mine { // о чужом сообщении панель оповещает, даже если после него в чате уже есть новые
+			c.emit("fp:event", EventDTO{AccountID: id, Type: string(ev.Type), ChatID: ev.ChatID, Message: &dto, Missed: ev.Missed})
 		}
 		w.dispatch("message", map[string]any{
 			"chatId": ev.ChatID, "text": m.Text, "author": m.Author, "isMine": m.Mine, "messageId": m.ID,

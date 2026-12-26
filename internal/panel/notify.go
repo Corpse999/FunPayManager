@@ -3,6 +3,7 @@ package panel
 import (
 	"crypto/rand"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,10 @@ const (
 	notifyEvery = 6 * time.Second
 	serverBurst = 30
 	serverEvery = time.Second
+
+	// maxNotifyHeld — сколько оповещений сверх лимита ждут показа, на каждый сервер. В первой половине мест
+	// у каждого источника своё, дальше — одно на аккаунт, а когда заняты все — ещё по одному общему на тип.
+	maxNotifyHeld = 64
 
 	// maxNotifyBuckets — с какого числа лимитов удаляются восстановившиеся.
 	maxNotifyBuckets = 256
@@ -86,11 +91,26 @@ type notifier struct {
 	targets map[string]NotifyTarget
 	ids     []string // ключи targets в порядке показа
 	clicked *NotifyTarget
+	held    map[string]*heldNotice
+
+	openAccount string // чат, открытый в окне панели; пусто — никакой
+	openChat    int64
+}
+
+// heldNotice — оповещение, которому не хватило лимита. Следующие от того же источника заменяют его текст.
+type heldNotice struct {
+	kind        notifyKind
+	src         notifySource
+	title, body string
+	target      NotifyTarget
+	mixed       bool // собрано из разных чатов: открытый чат показывает не всё
+	count       int
+	timer       *time.Timer
 }
 
 func newNotifier(p *Panel, s *session) *notifier {
 	return &notifier{p: p, s: s, buckets: map[string]*notifyBucket{}, users: map[string]string{}, orders: map[string]*orderState{},
-		fails: map[string]*failState{}, targets: map[string]NotifyTarget{}}
+		fails: map[string]*failState{}, targets: map[string]NotifyTarget{}, held: map[string]*heldNotice{}}
 }
 
 // stop отменяет отложенные показы; после него ничего не показывается.
@@ -105,6 +125,17 @@ func (n *notifier) stop() {
 	}
 	for _, f := range n.fails {
 		f.stopTimer()
+	}
+	n.dropHeld(func(*heldNotice) bool { return true })
+}
+
+// dropHeld забывает отложенные оповещения, подходящие под match. Под mu.
+func (n *notifier) dropHeld(match func(h *heldNotice) bool) {
+	for k, h := range n.held {
+		if match(h) {
+			h.timer.Stop()
+			delete(n.held, k)
+		}
 	}
 }
 
@@ -126,6 +157,9 @@ func (n *notifier) forget(ids []string) {
 		delete(n.fails, "account:"+id)
 		delete(n.users, id)
 	}
+	if len(n.held) > 0 {
+		n.dropHeld(func(h *heldNotice) bool { return h.target.AccountID != "" && slices.Contains(ids, h.target.AccountID) })
+	}
 }
 
 // forgetServer удаляет состояние сервера, удалённого из панели.
@@ -136,6 +170,7 @@ func (n *notifier) forgetServer(id string) {
 		f.stopTimer()
 		delete(n.fails, "server:"+id)
 	}
+	n.dropHeld(func(h *heldNotice) bool { return h.src.server == id })
 }
 
 // event разбирает событие сервера. locked — панель закрыта экраном пароля.
@@ -147,34 +182,130 @@ func (n *notifier) event(c *connector, data any, locked bool) {
 	case core.EventDTO:
 		switch {
 		case ev.Type == "new_order":
-			n.orderCounted(c, ev, n.seen(locked))
+			n.orderCounted(c, ev)
 		case ev.Type == "new_message" && ev.Message != nil && !ev.Message.Mine:
-			n.message(c, ev, n.seen(locked))
+			n.message(c, ev, !locked && n.onScreen(ev.AccountID, ev.ChatID))
 		}
 	case core.AccountStatus:
 		n.accountStatus(c, ev)
 	case ServerInfo:
 		n.serverStatus(ev)
 	case PluginUIEvent:
-		if ev.Kind == "notify" && ev.Text != "" && !n.seen(locked) {
+		if ev.Kind == "notify" && ev.Text != "" {
 			n.show(kindPlugin, notifySource{c.id, ev.PluginID}, "Плагин "+ev.PluginID, ev.Text, NotifyTarget{View: "plugins"})
 		}
 	}
 }
 
-// seen: событие видно в самом окне. На экране пароля внутренних уведомлений нет.
-func (n *notifier) seen(locked bool) bool {
-	return !locked && n.p.cfg.WindowActive != nil && n.p.cfg.WindowActive()
+// onScreen: этот чат открыт в активном окне панели. Только тогда оповещение не нужно.
+func (n *notifier) onScreen(accountID string, chatID int64) bool {
+	n.mu.Lock()
+	open := chatID != 0 && n.openChat == chatID && n.openAccount == accountID
+	n.mu.Unlock()
+	return open && n.p.cfg.WindowActive != nil && n.p.cfg.WindowActive()
+}
+
+// OpenedChat сообщает, какой чат открыт в окне панели; пустой аккаунт — никакой.
+func (p *Panel) OpenedChat(accountID string, chatID int64) {
+	if s := p.current(); s != nil {
+		s.notify.mu.Lock()
+		s.notify.openAccount, s.notify.openChat = accountID, chatID
+		s.notify.mu.Unlock()
+	}
 }
 
 // notifySource — чей лимит расходует оповещение: сервер и чат, аккаунт или плагин на нём.
 type notifySource struct{ server, key string }
 
-// show отдаёт оповещение в Windows, если этот тип включён и лимит не исчерпан.
+// show отдаёт оповещение в Windows, если этот тип включён. Сверх лимита оно откладывается, а не пропадает.
 func (n *notifier) show(kind notifyKind, src notifySource, title, body string, target NotifyTarget) {
-	st := n.s.getSettings().Notify
-	if !kind.enabled(st) {
+	if !kind.enabled(n.s.getSettings().Notify) {
 		return
+	}
+	title, body = cleanNotify(title, maxNotifyTitle), cleanNotify(body, maxNotifyBody)
+	key := strconv.Itoa(int(kind)) + "|" + src.server + "|" + src.key
+	count := 1
+	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
+		return
+	}
+	if !n.allow(kind, src, time.Now()) {
+		n.hold(key, kind, src, title, body, target)
+		n.mu.Unlock()
+		return
+	}
+	if h := n.held[key]; h != nil { // отложенные раньше уходят вместе с этим
+		count += h.count
+		h.timer.Stop()
+		delete(n.held, key)
+	}
+	n.mu.Unlock()
+	n.emit(kind, title, body, count, target)
+}
+
+// hold откладывает оповещение до свободного места в лимите. Под mu.
+func (n *notifier) hold(key string, kind notifyKind, src notifySource, title, body string, target NotifyTarget) {
+	h, used := n.held[key], 0
+	for _, x := range n.held {
+		if x.src.server == src.server {
+			used++
+		}
+	}
+	if h == nil && used >= maxNotifyHeld/2 {
+		title, body = kind.lockedTitle(), truncate(title+": "+body, maxNotifyBody)
+		// лимит у общего оповещения свой: по лимиту последнего отправителя его задерживал бы самый болтливый
+		common := strconv.Itoa(int(kind)) + "|" + src.server
+		key, src.key = "account|"+common+"|"+target.AccountID, "account|"+target.AccountID
+		if h = n.held[key]; h == nil && used >= maxNotifyHeld {
+			key, src.key, target = "all|"+common, "all", NotifyTarget{View: target.View}
+			h = n.held[key]
+		}
+	}
+	if h == nil {
+		h = &heldNotice{target: target}
+		h.timer = time.AfterFunc(n.p.cfg.HoldWait, func() { n.release(key, h) })
+		n.held[key] = h
+	}
+	h.mixed = h.mixed || h.target != target
+	h.kind, h.src, h.title, h.body, h.target = kind, src, title, body, target
+	h.count++
+}
+
+// release показывает отложенное оповещение, если место уже есть, иначе ждёт дальше.
+func (n *notifier) release(key string, h *heldNotice) {
+	n.mu.Lock()
+	target, mixed := h.target, h.mixed
+	n.mu.Unlock()
+	seen := !mixed && !n.p.checkIdle(n.s) && n.onScreen(target.AccountID, target.ChatID)
+	n.mu.Lock()
+	if n.stopped || n.held[key] != h {
+		n.mu.Unlock()
+		return
+	}
+	if seen = seen && !h.mixed && h.target == target; !seen && !n.allow(h.kind, h.src, time.Now()) {
+		h.timer.Reset(n.p.cfg.HoldWait)
+		n.mu.Unlock()
+		return
+	}
+	h.timer.Stop()
+	delete(n.held, key)
+	out := *h
+	n.mu.Unlock()
+	if !seen {
+		n.emit(out.kind, out.title, out.body, out.count, out.target)
+	}
+}
+
+// emit показывает оповещение; count — сколько событий оно заменяет.
+func (n *notifier) emit(kind notifyKind, title, body string, count int, target NotifyTarget) {
+	st := n.s.getSettings().Notify
+	if !kind.enabled(st) { // тип могли выключить, пока оповещение ждало
+		return
+	}
+	if count > 1 {
+		more := " (и ещё " + strconv.Itoa(count-1) + ")"
+		body = truncate(body, maxNotifyBody-len([]rune(more))) + more
 	}
 	sound := ""
 	if st.Sound {
@@ -185,7 +316,7 @@ func (n *notifier) show(kind notifyKind, src notifySource, title, body string, t
 	}
 	id := rand.Text()
 	n.mu.Lock()
-	if n.stopped || !n.allow(kind, src, time.Now()) {
+	if n.stopped {
 		n.mu.Unlock()
 		return
 	}
@@ -196,7 +327,7 @@ func (n *notifier) show(kind notifyKind, src notifySource, title, body string, t
 		n.ids = n.ids[1:]
 	}
 	n.mu.Unlock()
-	n.p.cfg.Notify(Notification{ID: id, Title: cleanNotify(title, maxNotifyTitle), Body: cleanNotify(body, maxNotifyBody), Sound: sound})
+	n.p.cfg.Notify(Notification{ID: id, Title: title, Body: body, Sound: sound})
 }
 
 // accountName — имя аккаунта в панели.
@@ -231,10 +362,7 @@ type orderState struct {
 	counted []time.Time  // показано по счётчику, сообщение может опоздать
 }
 
-type orderWait struct {
-	timer *time.Timer
-	seen  bool
-}
+type orderWait struct{ timer *time.Timer }
 
 func addMark(list []time.Time, now time.Time) []time.Time {
 	list = append(list, now)
@@ -305,7 +433,7 @@ func (n *notifier) orderTold(accountID string) bool {
 		w := o.waiting[0]
 		o.waiting = o.waiting[1:]
 		w.timer.Stop()
-		return !w.seen
+		return true
 	}
 	now := time.Now()
 	if takeFresh(&o.counted, now, lateOrderMessage) {
@@ -316,18 +444,18 @@ func (n *notifier) orderTold(accountID string) bool {
 }
 
 // orderCounted: счётчик продаж вырос. Показываем не сразу: в сообщении об оплате есть чат и номер заказа.
-func (n *notifier) orderCounted(c *connector, ev core.EventDTO, seen bool) {
+func (n *notifier) orderCounted(c *connector, ev core.EventDTO) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	o := n.order(ev.AccountID)
 	if n.stopped || len(o.waiting) >= maxOrderMarks || takeFresh(&o.told, time.Now(), n.p.cfg.OrderWait) {
 		return
 	}
-	w := &orderWait{seen: seen}
+	w := &orderWait{}
 	o.waiting = append(o.waiting, w)
 	id, sales := ev.AccountID, strconv.Itoa(ev.ActiveSales) // таймер не должен удерживать всё событие: его размер задаёт нода
 	w.timer = time.AfterFunc(n.p.cfg.OrderWait, func() {
-		if !n.orderExpired(o, w) || seen {
+		if !n.orderExpired(o, w) {
 			return
 		}
 		n.show(kindOrder, notifySource{c.id, id}, n.withAccount("Новый заказ", c, id), "Активных продаж: "+sales,
@@ -449,7 +577,7 @@ func (n *notifier) serverFailed(key, id string, f *failState) {
 		f.state = info.State
 	}
 	n.mu.Unlock()
-	if _, ok := n.failed(key, f, StateOffline); ok && !n.seen(n.p.checkIdle(n.s)) {
+	if _, ok := n.failed(key, f, StateOffline); ok {
 		n.show(kindFailure, notifySource{server: id}, "Сервер "+info.Name+" недоступен", orText(info.Error, "Нет связи с сервером"), NotifyTarget{View: "servers"})
 	}
 }
@@ -470,9 +598,6 @@ func (n *notifier) failed(key string, f *failState, state string) (string, bool)
 }
 
 func (n *notifier) showAccountFailure(c *connector, accountID, text string) {
-	if n.seen(n.p.checkIdle(n.s)) {
-		return
-	}
 	n.show(kindFailure, notifySource{c.id, accountID}, "Аккаунт "+accountName(c, accountID), orText(text, "Нет связи с FunPay"),
 		NotifyTarget{View: "accounts", AccountID: accountID})
 }

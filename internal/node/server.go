@@ -123,7 +123,7 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	}
 	h, ok := s.methods[req.Method]
 	if !ok {
-		s.reply(w, rc, http.StatusBadRequest, nodeapi.CallResponse{Error: errUnknownMethod.Error() + ": " + truncateName(req.Method)})
+		s.reply(w, rc, http.StatusBadRequest, nodeapi.CallResponse{Error: errUnknownMethod.Error() + ": " + truncate(req.Method, 64)})
 		return
 	}
 	if req.Method == nodeapi.MChatsImage {
@@ -184,16 +184,16 @@ func (s *Server) reply(w http.ResponseWriter, rc *http.ResponseController, statu
 	writeJSON(w, status, resp)
 }
 
-func truncateName(s string) string {
+func truncate(s string, n int) string {
 	r := []rune(s)
-	if len(r) > 64 {
-		return string(r[:64]) + "…"
+	if len(r) > n {
+		return string(r[:n]) + "…"
 	}
 	return s
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	sub := s.hub.subscribe()
+	sub, past := s.hub.subscribe(r.Header.Get("Last-Event-ID"))
 	if sub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, nodeapi.CallResponse{Error: "слишком много подписчиков событий"})
 		return
@@ -214,6 +214,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if !write([]byte(": ok\n\n")) {
 		return
+	}
+	for _, f := range past {
+		select {
+		case <-sub.kicked: // клиент медленный: остальное он получит, когда подключится снова
+			return
+		default:
+		}
+		if !write(f) {
+			return
+		}
 	}
 	tick := time.NewTicker(nodeapi.HeartbeatSeconds * time.Second)
 	defer tick.Stop()
